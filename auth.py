@@ -50,7 +50,7 @@ def capability(path,method):
     if path.startswith('/api/document-intake'): return 'imports_apply'
     if path.startswith('/api/shipment-booking/'): return ''
     if path.startswith('/api/problems'): return 'issue_edit'
-    if path=='/api/dashboard':return ''
+    if path in ('/api/dashboard','/api/shortages.xlsx'):return ''
     if path.startswith('/api/auth/users'): return 'users_manage'
     if path.startswith('/api/admin/'): return 'users_manage'
     if path.startswith(('/api/import/','/api/nupco/')):

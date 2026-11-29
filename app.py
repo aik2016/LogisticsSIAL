@@ -71,6 +71,10 @@ def init_db():
         if 'reference_number' not in [r['name'] for r in c.execute('PRAGMA table_info(invoices)')]:
             c.execute("ALTER TABLE invoices ADD COLUMN reference_number TEXT DEFAULT ''")
             c.execute("UPDATE invoices SET reference_number=number WHERE reference_number='' OR reference_number IS NULL")
+        if 'edited_remarks' not in [r['name'] for r in c.execute('PRAGMA table_info(pos)')]:
+            c.execute("ALTER TABLE pos ADD COLUMN edited_remarks TEXT")
+        if 'evidence' not in [r['name'] for r in c.execute('PRAGMA table_info(po_documents)')]:
+            c.execute("ALTER TABLE po_documents ADD COLUMN evidence TEXT DEFAULT ''")
         if 'sha256' not in [r['name'] for r in c.execute('PRAGMA table_info(po_documents)')]:
             c.execute("ALTER TABLE po_documents ADD COLUMN sha256 TEXT DEFAULT ''")
         if 'document_type' not in [r['name'] for r in c.execute('PRAGMA table_info(po_documents)')]:
@@ -253,7 +257,7 @@ class Task(BaseModel):
     details: str = ''
 
 
-RELEASE='20261128-access.1'
+RELEASE='20261129-booking.1'
 
 @app.get('/release')
 def release():
@@ -279,7 +283,7 @@ def dashboard_data():
           (SELECT ss.invoice_status FROM source_status ss WHERE ss.po_number=p.number ORDER BY ss.id DESC LIMIT 1) source_invoice_status,
           (SELECT ss.remaining_detail FROM source_status ss WHERE ss.po_number=p.number ORDER BY ss.id DESC LIMIT 1) source_remaining,
           (SELECT ss.invoice_reference FROM source_status ss WHERE ss.po_number=p.number ORDER BY ss.id DESC LIMIT 1) source_invoice_reference,
-          (SELECT ss.remarks FROM source_status ss WHERE ss.po_number=p.number ORDER BY ss.id DESC LIMIT 1) source_remarks,
+          COALESCE(p.edited_remarks,(SELECT ss.remarks FROM source_status ss WHERE ss.po_number=p.number ORDER BY ss.id DESC LIMIT 1)) source_remarks,
           (SELECT ss.stage FROM source_status ss WHERE ss.po_number=p.number ORDER BY ss.id DESC LIMIT 1) source_stage,
           COALESCE((SELECT SUM(il.quantity) FROM invoice_lines il JOIN invoices i ON i.id=il.invoice_id WHERE i.po_id=p.id AND i.status IN ('delivered','gr_issued','uploaded','paid')),0) delivered_qty
           FROM pos p LEFT JOIN po_lines l ON l.po_id=p.id GROUP BY p.id ORDER BY due_date''')
@@ -398,7 +402,7 @@ def dashboard_data():
                     JOIN invoices v ON v.id=il.invoice_id WHERE v.status IN ('booked','dispatched')
                     GROUP BY il.po_line_id) r ON r.po_line_id=l.id ORDER BY l.due_date""")],
                 'reminders':reminders, 'urgent':urgent,
-                'documents':rows(c,'SELECT d.id,d.po_id,d.filename,d.document_type,d.uploaded_at FROM po_documents d ORDER BY d.id DESC'),
+                'documents':rows(c,'SELECT d.id,d.po_id,d.filename,d.document_type,d.uploaded_at,d.evidence FROM po_documents d ORDER BY d.id DESC'),
                 'regional_rows':region_rows,
                 'assigned_invoice_numbers':rows(c,'SELECT n.po_id,n.number FROM po_invoice_numbers n'),
                 'status_options':rows(c,'SELECT key,value FROM settings WHERE key IN ("po_status_options","invoice_status_options")')}

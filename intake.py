@@ -197,7 +197,7 @@ def identify_document(text):
     for code,pattern in [('GR',r'goods receipt|(?:plant info.*supplier ref\..*storage\.loc\. info.*wms ref\.)'),
                          ('MRR',r'material receiving report|material receipt report|\bMRR\b'),
                          ('RCV',r'receiving record|\bRCV\b'),
-                         ('Rejection Form',r'rejection form'),('ASN',r'advance shipping notice'),
+                         ('Rejection Form',r'rejection form'),('ASN',r'advanced? shipping (?:notice|notification)'),
                          ('Invoice',r'tax invoice'),('PO',r'nupco po.*catalog number')]:
         if re.search(pattern,lower,re.I):matches.append(code)
     return matches[0] if len(matches)==1 else None
@@ -269,7 +269,10 @@ async def document_intake(request:Request,file:UploadFile=File(...),document_typ
         stored=token_hex(16)+suffix
         (DOCS/stored).write_bytes(content)
         try:
-            c.execute('INSERT INTO po_documents(po_id,filename,stored_name,sha256,document_type) VALUES(?,?,?,?,?)',(po_id,filename,stored,digest,kind))
+            doc_id=c.execute('INSERT INTO po_documents(po_id,filename,stored_name,sha256,document_type) VALUES(?,?,?,?,?)',(po_id,filename,stored,digest,kind)).lastrowid
+            if kind=='ASN':
+                from booking_documents import apply_evidence
+                apply_evidence(c,doc_id,po_id,kind,text,request.state.user)
             c.execute('INSERT INTO audit(user_id,action,target) VALUES(?,?,?)',(request.state.user['id'],'document:auto_attach',number+':'+kind))
             c.commit()
         except Exception:

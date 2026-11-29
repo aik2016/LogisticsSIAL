@@ -24,6 +24,7 @@ document.addEventListener('keydown',event=>{
 });
 applyAppearance();
 function openOutstandingRegion(region){
+  if(region&&can('pos_edit'))return bookRegion(region);
   regionFilter=region;poFilter='outstanding';poSearch='';go('open');
 }
 function regionalChart(orders){
@@ -53,7 +54,7 @@ function enhanceTables(){
     const body=table?.tBodies[0];
     if(!body||body.querySelector('form, tr[hidden], input, select, textarea'))return;
     const records=[...body.rows];
-    if(records.length<2)return;
+    if(records.length<2||wrapper.closest('.shortage-strip'))return;
     let page=0, query='', column=-1, descending=false;
     const size=25;
     const controls=document.createElement('div');

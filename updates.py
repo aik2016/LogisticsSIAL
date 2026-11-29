@@ -287,7 +287,7 @@ async def upload_related_document(request:Request,po_id:int,document_type:str=Fo
             if number and number['number'].startswith(('4300','4600')):fail('MRR does not apply to this PO family')
     if document_type not in allowed:fail('Choose a document type')
     with db() as c:
-        if not request.state.user['is_admin'] and not c.execute("SELECT 1 FROM tasks WHERE po_id=? AND assigned_to=? AND task_type='asn_booking' AND status IN ('open','in_progress','returned')",(po_id,request.state.user['username'])).fetchone():
+        if not request.state.user['is_admin'] and 'pos_edit' not in request.state.user['permissions'].split(',') and not c.execute("SELECT 1 FROM tasks WHERE po_id=? AND assigned_to=? AND task_type='asn_booking' AND status IN ('open','in_progress','returned')",(po_id,request.state.user['username'])).fetchone():
             fail('Document upload requires an active ASN assignment',403)
     content=await file.read()
     if not content or len(content)>MAX_FILE:fail('File must be 1 byte to 15 MB')
@@ -298,20 +298,30 @@ async def upload_related_document(request:Request,po_id:int,document_type:str=Fo
     if suffix=='.png' and not content.startswith(b'\x89PNG\r\n\x1a\n'):fail('Invalid PNG')
     if suffix in ('.jpg','.jpeg') and not content.startswith(b'\xff\xd8'):fail('Invalid JPEG')
     if suffix in ('.docx','.xlsx') and not content.startswith(b'PK'):fail('Invalid Office file')
+    from booking_documents import apply_evidence
+    from intake import extract_text
+    evidence_text=extract_text(content) if document_type in ('ASN','Odoo Invoice') else None
     digest=hashlib.sha256(content).hexdigest()
     with db() as c:
+        c.execute('BEGIN IMMEDIATE')
         if not c.execute('SELECT 1 FROM pos WHERE id=?',(po_id,)).fetchone():fail('PO not found',404)
-        existing=c.execute('SELECT id FROM po_documents WHERE po_id=? AND sha256=?',(po_id,digest)).fetchone()
-        if existing:return {'id':existing['id'],'duplicate':True}
+        existing=c.execute('SELECT id,evidence FROM po_documents WHERE po_id=? AND sha256=?',(po_id,digest)).fetchone()
+        if existing:
+            if evidence_text is not None and not existing['evidence']:
+                result=apply_evidence(c,existing['id'],po_id,document_type,evidence_text,request.state.user)
+                c.execute('UPDATE po_documents SET document_type=? WHERE id=?',(document_type,existing['id']))
+                return {'id':existing['id'],'duplicate':True,'result':result}
+            return {'id':existing['id'],'duplicate':True}
         name=secrets.token_hex(16)+suffix
         (DOCS / name).write_bytes(content)
         try:
             doc_id=c.execute('INSERT INTO po_documents(po_id,filename,stored_name,sha256,document_type) VALUES(?,?,?,?,?)',
                  (po_id,Path(file.filename).name[:120],name,digest,document_type)).lastrowid
+            result=apply_evidence(c,doc_id,po_id,document_type,evidence_text,request.state.user) if evidence_text is not None else ''
         except Exception:
             (DOCS / name).unlink(missing_ok=True)
             raise
-    return {'id':doc_id,'duplicate':False}
+    return {'id':doc_id,'duplicate':False,'result':result}
 
 
 @app.post('/api/pos/{po_id}/documents/merge')
@@ -1024,51 +1034,55 @@ class ASNAssignmentBatch(BaseModel):
 @app.post('/api/asn-assignments')
 def assign_asn_batch(v:ASNAssignmentBatch,request:Request):
     if not request.state.user['is_admin']:fail('Admin only',403)
+    with db() as c:
+        c.execute('BEGIN IMMEDIATE')
+        return create_assignments(c,v,request)
+
+def create_assignments(c,v,request):
     ids=list(dict.fromkeys(v.po_ids))
     if not ids or len(ids)>100:fail('Select 1 to 100 pending POs')
-    with db() as c:
-        target=c.execute('SELECT id,username FROM users WHERE username=? AND active=1 AND role!=?',(v.assigned_to.strip(),'warehouse')).fetchone()
-        if not target:fail('Select an active user')
-        used={r['number'].upper() for r in rows(c,'SELECT number FROM po_invoice_numbers')}
-        used.update(r['reference_number'].upper() for r in rows(c,"SELECT COALESCE(NULLIF(reference_number,''),number) reference_number FROM invoices"))
-        for source in rows(c,'SELECT invoice_reference FROM source_status UNION ALL SELECT invoice_reference FROM regional_po_rows'):
-            used.update(x.upper() for x in re.findall(r'\b[MT]\d{4,}\b',source['invoice_reference'] or '',re.I))
-        selected=[]
-        for po_id in ids:
-            po=c.execute('SELECT id,number,region,address,archived FROM pos WHERE id=?',(po_id,)).fetchone()
-            if not po:fail(f'PO {po_id} not found',404)
-            if po['archived']:fail(f"{po['number']} is archived")
-            pending=c.execute("SELECT 1 FROM tasks WHERE po_id=? AND task_type='asn_booking' AND status IN ('open','in_progress','submitted','returned','booked','with_warehouse') LIMIT 1",(po_id,)).fetchone()
-            if pending:fail(f"{po['number']} already has an active shipment assignment",409)
-            lines=rows(c,'''SELECT l.id,l.po_id,l.item_code,l.quantity,l.due_date,
-              COALESCE((SELECT SUM(il.quantity) FROM invoice_lines il JOIN invoices i ON i.id=il.invoice_id
-              WHERE il.po_line_id=l.id AND i.status IN ('delivered','gr_issued','uploaded','paid')),0) delivered_qty
-              FROM po_lines l WHERE l.po_id=?''',(po_id,))
-            if not lines or not sum(outstanding_by_line(c,lines).values()):fail(f"{po['number']} has no outstanding item quantity")
-            selected.append((po,lines))
-        selected.sort(key=lambda pair:(min(x['due_date'] for x in pair[1]),pair[0]['number']))
-        output=[]
-        for po,lines in selected:
-            assigned=c.execute('SELECT number FROM po_invoice_numbers WHERE po_id=?',(po['id'],)).fetchone()
-            if assigned:number=assigned['number']
+    target=c.execute('SELECT id,username FROM users WHERE username=? AND active=1 AND role!=?',(v.assigned_to.strip(),'warehouse')).fetchone()
+    if not target:fail('Select an active user')
+    used={r['number'].upper() for r in rows(c,'SELECT number FROM po_invoice_numbers')}
+    used.update(r['reference_number'].upper() for r in rows(c,"SELECT COALESCE(NULLIF(reference_number,''),number) reference_number FROM invoices"))
+    for source in rows(c,'SELECT invoice_reference FROM source_status UNION ALL SELECT invoice_reference FROM regional_po_rows'):
+        used.update(x.upper() for x in re.findall(r'\b[MT]\d{4,}\b',source['invoice_reference'] or '',re.I))
+    selected=[]
+    for po_id in ids:
+        po=c.execute('SELECT id,number,region,address,archived FROM pos WHERE id=?',(po_id,)).fetchone()
+        if not po:fail(f'PO {po_id} not found',404)
+        if po['archived']:fail(f"{po['number']} is archived")
+        pending=c.execute("SELECT 1 FROM tasks WHERE po_id=? AND task_type='asn_booking' AND status IN ('open','in_progress','submitted','returned','booked','with_warehouse') LIMIT 1",(po_id,)).fetchone()
+        if pending:fail(f"{po['number']} already has an active shipment assignment",409)
+        lines=rows(c,'''SELECT l.id,l.po_id,l.item_code,l.quantity,l.due_date,
+          COALESCE((SELECT SUM(il.quantity) FROM invoice_lines il JOIN invoices i ON i.id=il.invoice_id
+          WHERE il.po_line_id=l.id AND i.status IN ('delivered','gr_issued','uploaded','paid')),0) delivered_qty
+          FROM po_lines l WHERE l.po_id=?''',(po_id,))
+        if not lines or not sum(outstanding_by_line(c,lines).values()):fail(f"{po['number']} has no outstanding item quantity")
+        selected.append((po,lines))
+    selected.sort(key=lambda pair:(min(x['due_date'] for x in pair[1]),pair[0]['number']))
+    output=[]
+    for po,lines in selected:
+        assigned=c.execute('SELECT number FROM po_invoice_numbers WHERE po_id=?',(po['id'],)).fetchone()
+        if assigned:number=assigned['number']
+        else:
+            old_number=existing_legacy_number(c,po['number'])
+            if re.fullmatch(r'(?:0\d{2,}|N\d{2,})',old_number):
+                number=old_number
+                conflict=c.execute('SELECT po_id FROM po_invoice_numbers WHERE number=?',(number,)).fetchone()
+                if conflict and conflict['po_id']!=po['id']:fail(f'{number} already belongs to another PO; review before assigning',409)
             else:
-                old_number=existing_legacy_number(c,po['number'])
-                if re.fullmatch(r'(?:0\d{2,}|N\d{2,})',old_number):
-                    number=old_number
-                    conflict=c.execute('SELECT po_id FROM po_invoice_numbers WHERE number=?',(number,)).fetchone()
-                    if conflict and conflict['po_id']!=po['id']:fail(f'{number} already belongs to another PO; review before assigning',409)
-                else:
-                    prefix='M' if po['number'].startswith('300') else 'T'
-                    n=1
-                    while f'{prefix}{n:04d}' in used:n+=1
-                    number=f'{prefix}{n:04d}'
-                c.execute('INSERT INTO po_invoice_numbers(po_id,number,assigned_by) VALUES(?,?,?)',(po['id'],number,request.state.user['id']))
-                used.add(number)
-            details=f"PO {po['number']} · {po['region'] or 'Unassigned'} · Invoice {number} · {po['address'] or 'No address'}"
-            task_id=c.execute('''INSERT INTO tasks(title,assigned_to,po_id,due_date,status,details,created_by,task_type,invoice_number)
-              VALUES(?,?,?,?,'open',?,?, 'asn_booking',?)''',('Prepare shipment',target['username'],po['id'],v.due_date.isoformat() if v.due_date else None,details,request.state.user['id'],number)).lastrowid
-            output.append({'po_id':po['id'],'po_number':po['number'],'invoice_number':number,'task_id':task_id})
-        c.execute('INSERT INTO audit(user_id,action,target) VALUES(?,?,?)',(request.state.user['id'],'assign_asn_batch',','.join(x['po_number'] for x in output)))
+                prefix='M' if po['number'].startswith('300') else 'T'
+                n=1
+                while f'{prefix}{n:04d}' in used:n+=1
+                number=f'{prefix}{n:04d}'
+            c.execute('INSERT INTO po_invoice_numbers(po_id,number,assigned_by) VALUES(?,?,?)',(po['id'],number,request.state.user['id']))
+            used.add(number)
+        details=f"PO {po['number']} · {po['region'] or 'Unassigned'} · Invoice {number} · {po['address'] or 'No address'}"
+        task_id=c.execute('''INSERT INTO tasks(title,assigned_to,po_id,due_date,status,details,created_by,task_type,invoice_number)
+          VALUES(?,?,?,?,'open',?,?, 'asn_booking',?)''',('Prepare shipment',target['username'],po['id'],v.due_date.isoformat() if v.due_date else None,details,request.state.user['id'],number)).lastrowid
+        output.append({'po_id':po['id'],'po_number':po['number'],'invoice_number':number,'task_id':task_id})
+    c.execute('INSERT INTO audit(user_id,action,target) VALUES(?,?,?)',(request.state.user['id'],'assign_asn_batch',','.join(x['po_number'] for x in output)))
     return {'assignments':output}
 
 
@@ -1391,3 +1405,50 @@ async def sync_inventory(request:Request,file:UploadFile=File(...),counted_at:da
             c.execute('INSERT INTO source_rows(source_name,sheet,row_number,row_json) VALUES(?,?,?,?)',(source,r['sheet'],r['row'],json.dumps(r)))
         c.execute('INSERT INTO audit(user_id,action,target) VALUES(?,?,?)',(request.state.user['id'],'inventory:sync',source))
     return {'changed':changed,'conflicts':conflicts}
+
+class EditedRemarks(BaseModel):
+    text:str
+    previous:str
+
+@app.post('/api/pos/{po_id}/remarks')
+def edit_remarks(po_id:int,v:EditedRemarks,request:Request):
+    with db() as c:
+        c.execute('BEGIN IMMEDIATE')
+        row=c.execute("SELECT COALESCE(p.edited_remarks,(SELECT remarks FROM source_status WHERE po_number=p.number ORDER BY id DESC LIMIT 1),'') FROM pos p WHERE id=?",(po_id,)).fetchone()
+        if not row:fail('PO not found',404)
+        if row[0]!=v.previous:fail('Remarks changed. Refresh before editing.',409)
+        c.execute('UPDATE pos SET edited_remarks=? WHERE id=?',(v.text,po_id))
+        c.execute('INSERT INTO audit(user_id,action,target) VALUES(?,?,?)',(request.state.user['id'],'edit_po_remarks',json.dumps([po_id,row[0],v.text])))
+    return {'ok':True}
+
+@app.get('/api/shortages.xlsx')
+def shortage_workbook(request:Request):
+    from app import dashboard
+    from openpyxl.worksheet.table import Table,TableStyleInfo
+    user=request.state.user
+    if not user['is_admin'] and not {'inventory_edit','invoice_edit'}.intersection(user['permissions'].split(',')):fail('Inventory access required',403)
+    data=dashboard(request)
+    active={p['id'] for p in data['pos'] if p['is_outstanding']}
+    stock={r['code']:max(0,r['free']) for r in data['stock']}
+    demand=defaultdict(int)
+    for line in data['lines']:
+        if line['po_id'] in active:
+            demand[(line['due_date'][:7],line['item_code'])]+=max(0,line['outstanding_qty']-line['reserved_qty'])
+    book=Workbook()
+    sheet=book.active
+    sheet.title='Monthly shortages'
+    sheet.append(['Due month','Item','Required (pcs)','Free (pcs)','Short (pcs)'])
+    for (month,code),qty in sorted(demand.items()):
+        free=stock.get(code,0)
+        if qty>free:sheet.append([month,code,qty,free,qty-free])
+        stock[code]=max(0,free-qty)
+    if sheet.max_row>1:
+        table=Table(displayName='Shortages',ref=sheet.dimensions)
+        table.tableStyleInfo=TableStyleInfo(name='TableStyleMedium2',showRowStripes=True)
+        sheet.add_table(table)
+    for col in 'ABCDE':sheet.column_dimensions[col].width=20
+    sheet.freeze_panes='C2'
+    stream=io.BytesIO()
+    book.save(stream)
+    stream.seek(0)
+    return StreamingResponse(stream,media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',headers={'Content-Disposition':'attachment; filename="Monthly-shortages.xlsx"'})

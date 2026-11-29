@@ -59,27 +59,30 @@ def save_booking(task_id:int,value:Booking,request:Request):
     user=request.state.user
     with db() as c:
         c.execute('BEGIN IMMEDIATE')
-        task=assignment(c,task_id,user)
-        if task['status'] not in ('open','in_progress','returned','submitted','booked'):
-            raise HTTPException(409,'This assignment cannot be booked')
-        has_asn=needs_asn(task)
-        if has_asn and (not value.asn_number.strip() or not value.asn_date):
-            raise HTTPException(400,'Enter the ASN number and date')
-        if not has_asn and not value.shipment_date:
-            raise HTTPException(400,'Enter the shipment date')
-        previous=task['shipment_invoice_id']
-        if previous:
-            changed=c.execute("UPDATE invoices SET status='cancelled' WHERE id=? AND status='booked'",(previous,)).rowcount
-            if not changed:raise HTTPException(409,'The previous shipment is no longer editable')
-        shipment=reserve_invoice(Invoice(number=task['invoice_number'],po_id=task['po_id'],lines=value.lines,
-            asn_number=value.asn_number if has_asn else '',asn_date=value.asn_date.isoformat() if has_asn else '',
-            asn_link=value.asn_link if has_asn else '',asn_remarks=value.remarks),c)
-        c.execute("""UPDATE tasks SET status='booked',shipment_invoice_id=?,asn_number=?,asn_date=?,asn_link=?,
-            planned_delivery_date=?,asn_remarks=? WHERE id=?""",(shipment['id'],value.asn_number if has_asn else '',
-            value.asn_date.isoformat() if has_asn else '',value.asn_link if has_asn else '',
-            value.shipment_date.isoformat() if not has_asn else None,value.remarks,task_id))
-        c.execute("UPDATE pos SET status='booked' WHERE id=?",(task['po_id'],))
-        log(c,user,task['po_id'],'booked',value.remarks)
+        return book_assignment(c,task_id,value,user)
+
+def book_assignment(c,task_id,value,user):
+    task=assignment(c,task_id,user)
+    if task['status'] not in ('open','in_progress','returned','submitted','booked'):
+        raise HTTPException(409,'This assignment cannot be booked')
+    has_asn=needs_asn(task)
+    if has_asn and (not value.asn_number.strip() or not value.asn_date):
+        raise HTTPException(400,'Enter the ASN number and date')
+    if not has_asn and not value.shipment_date:
+        raise HTTPException(400,'Enter the shipment date')
+    previous=task['shipment_invoice_id']
+    if previous:
+        changed=c.execute("UPDATE invoices SET status='cancelled' WHERE id=? AND status='booked'",(previous,)).rowcount
+        if not changed:raise HTTPException(409,'The previous shipment is no longer editable')
+    shipment=reserve_invoice(Invoice(number=task['invoice_number'],po_id=task['po_id'],lines=value.lines,
+        asn_number=value.asn_number if has_asn else '',asn_date=value.asn_date.isoformat() if has_asn else '',
+        asn_link=value.asn_link if has_asn else '',asn_remarks=value.remarks),c)
+    c.execute("""UPDATE tasks SET status='booked',shipment_invoice_id=?,asn_number=?,asn_date=?,asn_link=?,
+        planned_delivery_date=?,asn_remarks=? WHERE id=?""",(shipment['id'],value.asn_number if has_asn else '',
+        value.asn_date.isoformat() if has_asn else '',value.asn_link if has_asn else '',
+        value.shipment_date.isoformat() if not has_asn else None,value.remarks,task_id))
+    c.execute("UPDATE pos SET status='booked' WHERE id=?",(task['po_id'],))
+    log(c,user,task['po_id'],'booked',value.remarks)
     return shipment
 
 
@@ -174,3 +177,27 @@ def dispatch_return(po_id:int, invoice_id:int, value:ReturnedShipment, request:R
         reason=json.dumps(dict(invoice=lines[0]['number'],original_lines=lines,returned=qty,new_invoice=value.replacement_invoice.strip(),document=value.rejection_document))
         c.execute('INSERT INTO po_status_events(po_id,status,reason,user_id) VALUES(?,?,?,?)',(po_id,'shipment_returned',reason,request.state.user['id']))
     return {'ok':True}
+
+
+class RegionalOrder(Booking):
+    po_id:int
+
+class RegionalBooking(BaseModel):
+    region:str
+    orders:list[RegionalOrder]
+
+@app.post('/api/pos/regional-booking')
+def regional_booking(value:RegionalBooking,request:Request):
+    from updates import create_assignments,ASNAssignmentBatch
+    from app import dashboard_data
+    user=request.state.user
+    ids=[order.po_id for order in value.orders]
+    if not ids or len(set(ids))!=len(ids):raise HTTPException(422,'Select distinct pending orders')
+    with db() as c:
+        c.execute('BEGIN IMMEDIATE')
+        eligible={p['id'] for p in dashboard_data()['pos'] if p['region']==value.region and p['is_outstanding']}
+        if not set(ids)<=eligible:raise HTTPException(409,'Refresh the region to see current pending orders')
+        tasks=create_assignments(c,ASNAssignmentBatch(po_ids=ids,assigned_to=user['username']),request)
+        by_po={t['po_id']:t['task_id'] for t in tasks['assignments']}
+        for order in value.orders:book_assignment(c,by_po[order.po_id],order,user)
+    return tasks

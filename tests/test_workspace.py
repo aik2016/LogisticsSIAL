@@ -1,0 +1,74 @@
+import os
+import tempfile
+import unittest
+from unittest.mock import patch
+from fastapi.testclient import TestClient
+os.environ.setdefault('LOGISTICS_DB',tempfile.mktemp(suffix='.db'))
+from app import app, db
+from auth import hash_password
+
+class WorkspaceTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.client=TestClient(app,headers={'X-Logistics-Request':'1'})
+        with db() as c:
+            c.execute("INSERT OR IGNORE INTO users(username,password_hash,is_admin) VALUES('workspace-admin',?,1)",(hash_password('workspace-password'),))
+            c.execute("INSERT OR IGNORE INTO users(username,password_hash,permissions) VALUES('workspace-viewer',?,'inventory_view')",(hash_password('workspace-password'),))
+            c.execute("INSERT OR IGNORE INTO items(code) VALUES('TEST-ITEM')")
+            cls.batch=c.execute("INSERT INTO batches(item_code,batch_no,quantity) VALUES('TEST-ITEM','TEST-BATCH',1000)").lastrowid
+            cls.po=c.execute("INSERT INTO pos(number,kind,added_from_pdf) VALUES('4600888001','tender',1)").lastrowid
+            cls.line=c.execute("INSERT INTO po_lines(po_id,line_no,item_code,quantity,due_date) VALUES(?,'10','TEST-ITEM',800,'2027-02-01')",(cls.po,)).lastrowid
+        cls.client.post('/api/auth/login',json={'username':'workspace-admin','password':'workspace-password'})
+        r=cls.client.post('/api/invoices',json={'number':'T8001','po_id':cls.po,'lines':[{'po_line_id':cls.line,'batch_id':cls.batch,'quantity':500}]})
+        assert r.status_code==200,r.text
+        with db() as c:cls.reservation=c.execute('SELECT id FROM invoice_lines WHERE invoice_id=?',(r.json()['id'],)).fetchone()[0]
+
+    def test_inventory_guards_and_reservation_release(self):
+        path=f'/api/inventory/batches/{self.batch}'
+        bad=self.client.patch(path,json={'previous':1000,'quantity':400,'reason':'count'})
+        self.assertEqual(bad.status_code,409)
+        r=self.client.patch(f'/api/inventory/reservations/{self.reservation}',json={'previous':500,'quantity':300,'reason':'Partial booking'})
+        self.assertEqual(r.status_code,200,r.text)
+        r=self.client.patch(path,json={'previous':1000,'quantity':600,'reason':'Warehouse count'})
+        self.assertEqual(r.status_code,200,r.text)
+        self.assertEqual(self.client.patch(path,json={'previous':1000,'quantity':700,'reason':'stale'}).status_code,409)
+        stock=next(x for x in self.client.get('/api/dashboard').json()['stock'] if x['code']=='TEST-ITEM')
+        self.assertEqual((stock['physical'],stock['booked'],stock['free']),(600,300,300))
+        viewer=TestClient(app,headers={'X-Logistics-Request':'1'})
+        viewer.post('/api/auth/login',json={'username':'workspace-viewer','password':'workspace-password'})
+        self.assertEqual(viewer.patch(path,json={'previous':600,'quantity':700,'reason':'unauthorized'}).status_code,403)
+        self.assertEqual(viewer.get('/api/notifications').json(),[])
+        rows=self.client.get('/api/notifications').json()
+        self.assertTrue(any(r['title']=='Inventory adjusted' for r in rows))
+        self.client.post('/api/notifications/read')
+        self.assertTrue(all(r['is_read'] for r in self.client.get('/api/notifications').json()))
+
+    def test_preview_has_no_effect_and_submit_is_idempotent(self):
+        text='Goods receipt PO 4600888001'
+        with patch('upload_workspace.extract_text',return_value=text):
+            r=self.client.post('/api/uploads/preview',files={'file':('gr.pdf',b'%PDF-test-workspace')})
+        self.assertEqual(r.status_code,200,r.text)
+        upload=r.json()['id']
+        with db() as c:
+            self.assertFalse(c.execute("SELECT 1 FROM po_documents WHERE filename='gr.pdf'").fetchone())
+        body={'kind':'GR','po_id':self.po,'text':text}
+        r=self.client.post(f'/api/uploads/{upload}/submit',json=body)
+        self.assertEqual(r.status_code,200,r.text)
+        r=self.client.post(f'/api/uploads/{upload}/submit',json=body)
+        self.assertTrue(r.json()['duplicate'])
+        with db() as c:
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM po_documents WHERE filename='gr.pdf'").fetchone()[0],1)
+
+    def test_received_report_dates_and_charts(self):
+        import io
+        from openpyxl import load_workbook
+        with db() as c:
+            c.execute("UPDATE pos SET po_created_at='2026-11-10',tender_number='T26' WHERE id=?",(self.po,))
+        response=self.client.get('/api/reports/received.xlsx?month=2026-11&tender=T26')
+        self.assertEqual(response.status_code,200,response.text[:100] if response.status_code!=200 else '')
+        book=load_workbook(io.BytesIO(response.content))
+        self.assertEqual(book['Overview']['B6'].value,1)
+        self.assertEqual(book['Purchase orders']['D2'].value,'T26')
+        self.assertEqual(len(book['Overview']._charts),1)
+        self.assertEqual(self.client.get('/api/reports/received.xlsx?start=bad').status_code,422)
+        self.assertEqual(self.client.get('/api/reports/received.xlsx?start=2026-12-01&end=2026-11-01').status_code,422)

@@ -1,0 +1,179 @@
+"""Persisted upload review. Parsing is read-only; submission is explicit and idempotent."""
+import hashlib
+import io
+import json
+import re
+import secrets
+from pathlib import Path
+from fastapi import File, UploadFile, Request, HTTPException
+from fastapi.responses import Response
+from pydantic import BaseModel, Field
+from app import app, db
+from intake import read_upload, extract_text, identify_document
+from enhancements import permitted, record
+
+with db() as c:
+    c.execute('''CREATE TABLE IF NOT EXISTS upload_reviews (
+      id INTEGER PRIMARY KEY, actor_id INTEGER NOT NULL, filename TEXT NOT NULL,
+      sha256 TEXT NOT NULL, content BLOB NOT NULL, extracted TEXT NOT NULL DEFAULT '',
+      kind TEXT DEFAULT '', po_id INTEGER, state TEXT DEFAULT 'review', result TEXT DEFAULT '',
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP, UNIQUE(actor_id,sha256))''')
+
+
+def access(request):
+    permitted(request.state.user,'imports_apply','pos_edit','invoice_edit','accounting_edit')
+
+
+def get_review(c,review_id,user):
+    row=c.execute('SELECT * FROM upload_reviews WHERE id=?',(review_id,)).fetchone()
+    if not row or (not user['is_admin'] and row['actor_id']!=user['id']):raise HTTPException(404,'Upload not found')
+    return row
+
+
+@app.get('/api/uploads')
+def list_uploads(request:Request):
+    access(request)
+    with db() as c:
+        return [dict(r) for r in c.execute('''SELECT id,filename,kind,po_id,state,result,created_at FROM upload_reviews
+          WHERE actor_id=? OR ? ORDER BY id DESC LIMIT 100''',(request.state.user['id'],request.state.user['is_admin']))]
+
+
+@app.post('/api/uploads/preview')
+async def preview_upload(request:Request,file:UploadFile=File(...)):
+    access(request)
+    content=await read_upload(file)
+    filename=Path(file.filename or 'document').name[:180]
+    digest=hashlib.sha256(content).hexdigest()
+    workbook=filename.lower().endswith('.xlsx')
+    if workbook:
+        from openpyxl import load_workbook
+        try:
+            book=load_workbook(io.BytesIO(content),read_only=True,data_only=True)
+            parts=[]
+            for sheet in book:
+                values=[]
+                for i,row in enumerate(sheet.iter_rows(values_only=True)):
+                    if i>=20:break
+                    values.append(' | '.join(str(x or '') for x in row[:20]))
+                parts.append(sheet.title+'\n'+'\n'.join(values))
+            book.close()
+            text='\n\n'.join(parts)
+        except Exception:raise HTTPException(422,'Workbook cannot be read')
+        low=text.lower()
+        kind='payment' if 'payment document' in low else 'inventory' if any(x in low for x in ('زاريس','batch','expiry','مخزون')) else 'due_region' if any(x in low for x in ('invoiced up','riyadh','الرياض')) else 'masterlist'
+    else:
+        text=extract_text(content)
+        kind=identify_document(text) or ''
+        if 'ASN ID' in text:kind='ASN'
+    matches=set(re.findall(r'\b(?:300\d{7}|4[36]00\d{6})\b',text))
+    with db() as c:
+        po_ids={r['id'] for number in matches for r in c.execute('SELECT id FROM pos WHERE number=?',(number,))}
+        if not matches:
+            refs=set(re.findall(r'\b(?:N\d{2,}|[MT]\d{3,})\b',text,re.I))
+            for ref in refs:
+                po_ids.update(r[0] for r in c.execute('''SELECT po_id FROM po_invoice_numbers WHERE number=?
+                  UNION SELECT p.id FROM pos p JOIN source_status s ON s.po_number=p.number WHERE s.invoice_reference=?''',(ref.upper(),ref.upper())))
+        po_id=next(iter(po_ids)) if len(po_ids)==1 and len(matches)<=1 else None
+        c.execute('INSERT OR IGNORE INTO upload_reviews(actor_id,filename,sha256,content,extracted,kind,po_id) VALUES(?,?,?,?,?,?,?)',(request.state.user['id'],filename,digest,content,text,kind,po_id))
+        row=c.execute('SELECT * FROM upload_reviews WHERE actor_id=? AND sha256=?',(request.state.user['id'],digest)).fetchone()
+        return {'id':row['id'],'filename':filename,'kind':row['kind'],'po_id':row['po_id'],'text':row['extracted'],'state':row['state'],'workbook':workbook}
+
+
+@app.get('/api/uploads/{review_id}')
+def review_detail(review_id:int,request:Request):
+    access(request)
+    with db() as c:
+        r=get_review(c,review_id,request.state.user)
+        return {k:r[k] for k in ('id','filename','kind','po_id','extracted','state','result')}
+
+
+@app.get('/api/uploads/{review_id}/source')
+def source(review_id:int,request:Request):
+    access(request)
+    with db() as c:
+        r=get_review(c,review_id,request.state.user)
+        content=r['content']
+        kind='application/pdf' if content.startswith(b'%PDF-') else 'image/png' if content.startswith(b'\x89PNG') else 'image/jpeg' if content.startswith(b'\xff\xd8') else 'application/octet-stream'
+        return Response(content,media_type=kind,headers={'X-Content-Type-Options':'nosniff','Content-Disposition':'inline'})
+
+
+class Approval(BaseModel):
+    kind:str
+    po_id:int
+    text:str=Field(max_length=300000)
+
+
+@app.post('/api/uploads/{review_id}/submit')
+def submit(review_id:int,value:Approval,request:Request):
+    access(request)
+    from updates import DOCS
+    from booking_documents import apply_evidence
+    allowed={'PO','GR','MRR','RCV','ASN','Invoice','Odoo Invoice','Rejection Form','Delivery Note','Other'}
+    if value.kind not in allowed:raise HTTPException(422,'Choose a document type')
+    with db() as c:
+        c.execute('BEGIN IMMEDIATE')
+        r=get_review(c,review_id,request.state.user)
+        if r['state']=='completed':return {'result':r['result'],'duplicate':True}
+        po=c.execute('SELECT * FROM pos WHERE id=?',(value.po_id,)).fetchone()
+        if not po:raise HTTPException(422,'Choose an existing PO. For a new PO, use Create PO from this file.')
+        if value.kind=='MRR' and po['number'].startswith(('4300','4600')):raise HTTPException(422,'MRR is not required for this PO family')
+        source_pos=set(re.findall(r'\b(?:300\d{7}|4[36]00\d{6})\b',r['extracted']))
+        if source_pos and po['number'] not in source_pos:raise HTTPException(409,'Selected PO does not match the source document')
+        existing=c.execute('SELECT id,po_id FROM po_documents WHERE sha256=?',(r['sha256'],)).fetchone()
+        if existing:
+            if existing['po_id']!=value.po_id:raise HTTPException(409,'This document is already attached to another PO')
+            result='Already attached; no duplicate changes applied'
+            if r['state']=='needs_review' and value.kind in ('ASN','Odoo Invoice'):
+                result=apply_evidence(c,existing['id'],value.po_id,value.kind,value.text,request.state.user)
+        else:
+            content=r['content']
+            if not content.startswith((b'%PDF-',b'\x89PNG',b'\xff\xd8')):raise HTTPException(422,'Use the workbook review workflow for Excel files')
+            stored=secrets.token_hex(16)+('.pdf' if content.startswith(b'%PDF-') else '.png' if content.startswith(b'\x89PNG') else '.jpg')
+            path=DOCS/stored
+            path.write_bytes(content)
+            try:
+                doc_id=c.execute('INSERT INTO po_documents(po_id,filename,stored_name,sha256,document_type) VALUES(?,?,?,?,?)',(value.po_id,r['filename'],stored,r['sha256'],value.kind)).lastrowid
+                result='Document attached'
+                if value.kind in ('ASN','Odoo Invoice'):
+                    result=apply_evidence(c,doc_id,value.po_id,value.kind,value.text,request.state.user)
+                record(c,request.state.user,'Document submitted',f"{r['filename']}: {result}",value.po_id)
+            except Exception:
+                path.unlink(missing_ok=True)
+                raise
+        state = 'needs_review' if result.startswith(('Review','Awaiting')) else 'completed'
+        c.execute("UPDATE upload_reviews SET state=?,kind=?,po_id=?,result=? WHERE id=?",(state,value.kind,value.po_id,result,review_id))
+        # Original extraction remains immutable; corrections are retained in the audit.
+        if value.text!=r['extracted']:
+            c.execute('INSERT INTO audit(user_id,action,target) VALUES(?,?,?)',(request.state.user['id'],'upload:review_correction',json.dumps({'upload_id':review_id,'reviewed_text':value.text})))
+    return {'result':result}
+
+class WorkbookApproval(BaseModel):
+    kind:str
+    counted_at:str=''
+    fingerprint:str=''
+
+@app.post('/api/uploads/{review_id}/workbook-submit')
+async def submit_workbook(review_id:int,value:WorkbookApproval,request:Request):
+    access(request)
+    from updates import sync_inventory,seed_apply
+    from intake import payment_advice
+    from datetime import datetime
+    from starlette.datastructures import UploadFile as StoredUpload
+    with db() as c:
+        row=get_review(c,review_id,request.state.user)
+        if row['state']=='completed':return {'duplicate':True,'result':row['result']}
+        content=row['content'];filename=row['filename']
+    upload=StoredUpload(io.BytesIO(content),filename=filename)
+    if value.kind=='inventory':
+        try:counted=datetime.fromisoformat(value.counted_at.replace('Z','+00:00'))
+        except ValueError:raise HTTPException(422,'Enter the warehouse count time')
+        result=await sync_inventory(request,upload,counted)
+    elif value.kind=='payment':result=await payment_advice(request,upload)
+    elif value.kind in ('due_region','masterlist','sial_formatted'):
+        result=await seed_apply(value.kind,request,upload,value.fingerprint)
+    else:raise HTTPException(422,'Unsupported workbook type')
+    state='needs_review' if result.get('conflicts') else 'completed'
+    with db() as c:
+        c.execute('UPDATE upload_reviews SET kind=?,state=?,result=? WHERE id=?',(value.kind,state,json.dumps(result),review_id))
+        record(c,request.state.user,'Workbook updated',filename+' · '+state)
+    return result

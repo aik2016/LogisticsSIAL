@@ -45,6 +45,11 @@ def verify(password, stored):
 
 
 def capability(path,method):
+    if path.startswith('/api/uploads'): return ''
+    if path.startswith('/api/notifications'): return ''
+    if path.startswith('/api/inventory/reservations'): return ''
+    if path.startswith('/api/inventory/counts'): return ''
+    if path.startswith('/api/inventory/batches/'): return 'inventory_edit'
     if path=='/api/due-region-archive': return 'imports_apply'
     if path.startswith('/api/payment-advice'): return 'accounting_edit'
     if path.startswith('/api/document-intake'): return 'imports_apply'
@@ -96,10 +101,10 @@ async def protect(request:Request,call_next):
     if not user: return JSONResponse({'detail':'Sign in required'},status_code=401)
     request.state.user=dict(user)
     if not user['is_admin'] and user['permissions']=='ngh_reschedule':
-        if path not in ('/api/auth/me','/api/po-pdf/merge','/api/ngh-schedule','/api/ngh-schedule/updates') and not (path.startswith('/api/po-lines/') and path.endswith('/reschedule')):
+        if not path.startswith('/api/notifications') and path not in ('/api/auth/me','/api/po-pdf/merge','/api/ngh-schedule','/api/ngh-schedule/updates') and not (path.startswith('/api/po-lines/') and path.endswith('/reschedule')):
             return JSONResponse({'detail':'NGH scheduling access only'},status_code=403)
     if user['role']=='warehouse':
-        allowed=path in ('/api/po-pdf/merge','/api/dashboard','/api/auth/me','/api/auth/password') or path.startswith(('/api/warehouse-assignments','/api/documents/'))
+        allowed=path.startswith('/api/notifications') or path in ('/api/po-pdf/merge','/api/dashboard','/api/auth/me','/api/auth/password') or path.startswith(('/api/warehouse-assignments','/api/documents/'))
         if not allowed:return JSONResponse({'detail':'Warehouse access is limited to assigned work'},status_code=403)
     if path not in ('/api/auth/me','/api/auth/password') and not user['is_admin']:
         required=capability(path,request.method)
@@ -108,7 +113,38 @@ async def protect(request:Request,call_next):
     if request.method in ('POST','PATCH','PUT','DELETE') and path!='/api/auth/login':
         # Custom header is required for browser writes so another site cannot submit a form with the session cookie.
         if request.headers.get('X-Logistics-Request')!='1': return JSONResponse({'detail':'Request header required'},status_code=403)
-    return await call_next(request)
+    response = await call_next(request)
+    if response.status_code < 300 and request.method in ('POST','PATCH','PUT','DELETE'):
+        import re
+        action = None
+        if re.match(r'/api/pos/\d+/(status|operational-status|remarks|marketplace-stage|invoice-stage)$',path): action = 'PO updated'
+        elif '/reschedule' in path: action = 'PO rescheduled'
+        elif path.startswith('/api/asn-assignments'): action = 'ASN assignment updated'
+        elif path.startswith('/api/warehouse-assignments'): action = 'Warehouse assignment updated'
+        elif path.startswith('/api/shipment-booking'): action = 'Booking updated'
+        elif path.startswith('/api/invoices'): action = 'Invoice updated'
+        elif path.endswith('/documents/upload'): action = 'Document uploaded'
+        elif path.startswith('/api/problems'): action = 'PO problem updated'
+        elif path.startswith('/api/issues'): action = 'PO issue updated'
+        elif path.startswith('/api/tasks'): action = 'Task updated'
+        elif path.startswith('/api/auth/users'): action = 'User access updated'
+        elif path in ('/api/items','/api/batches'): action = 'Inventory updated'
+        elif re.fullmatch(r'/api/pos/\d+',path): action = 'PO details updated'
+        if action:
+            match = re.search(r'/pos/(\d+)',path)
+            with db() as c:
+                po_id = int(match.group(1)) if match else None
+                route_id = re.search(r'/api/(po-lines|invoices|asn-assignments|warehouse-assignments|shipment-booking)/(\d+)',path)
+                if route_id:
+                    table = {'po-lines':'po_lines','invoices':'invoices','asn-assignments':'tasks','warehouse-assignments':'tasks','shipment-booking':'tasks'}[route_id.group(1)]
+                    linked = c.execute(f'SELECT po_id FROM {table} WHERE id=?',(int(route_id.group(2)),)).fetchone()
+                    if linked: po_id = linked[0]
+                po = c.execute('SELECT number,status,edited_remarks FROM pos WHERE id=?',(po_id,)).fetchone() if po_id else None
+                detail = (po['number']+' · '+po['status']) if po else action
+                if po and path.endswith('/remarks'):detail = po['number']+' · '+(po['edited_remarks'] or '')
+                c.execute('INSERT INTO activity_notifications(actor_id,title,detail,po_id) VALUES(?,?,?,?)',
+                    (user['id'],action,detail,po_id))
+    return response
 
 
 class Login(BaseModel):

@@ -644,7 +644,7 @@ async def set_po_status(request:Request,po_id:int,status:str=Form(...),reason:st
         if not po:fail('PO not found',404)
         if status not in options(c,'po_status_options',CORE_PO):fail('Unknown status')
         if status=='asn_booked' and (not (asn_number.strip() or asn_link.strip()) or not asn_date.strip()):fail('ASN number or link, and ASN date, are required')
-        if status=='gr_issued' and not content:fail('Attach the GR PDF')
+        if status=='gr_issued' and not content and not c.execute("SELECT 1 FROM po_documents WHERE po_id=? AND document_type='GR'",(po_id,)).fetchone():fail('Upload the GR in Upload Center first')
         if status=='asn_rejected' and not content and reason.strip().upper()!='N/A':fail('Attach rejection PDF or enter N/A as the reason')
         if status in ('delivered','gr_issued'):
             ordered=c.execute('SELECT COALESCE(SUM(quantity),0) FROM po_lines WHERE po_id=?',(po_id,)).fetchone()[0]

@@ -257,7 +257,7 @@ class Task(BaseModel):
     details: str = ''
 
 
-RELEASE='20261129-booking.1'
+RELEASE='20261130-workspace.1'
 
 @app.get('/release')
 def release():
@@ -678,3 +678,7 @@ import problems  # register independent exception workflows
 
 import shipment_workflow
 import intake
+
+import enhancements
+
+import upload_workspace

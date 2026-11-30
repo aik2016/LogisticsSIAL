@@ -74,9 +74,10 @@ async def preview_upload(request:Request,file:UploadFile=File(...)):
                 po_ids.update(r[0] for r in c.execute('''SELECT po_id FROM po_invoice_numbers WHERE number=?
                   UNION SELECT p.id FROM pos p JOIN source_status s ON s.po_number=p.number WHERE s.invoice_reference=?''',(ref.upper(),ref.upper())))
         po_id=next(iter(po_ids)) if len(po_ids)==1 and len(matches)<=1 else None
+        candidates=[dict(x) for x in c.execute('SELECT id,number,region FROM pos WHERE id IN ('+','.join('?' for _ in po_ids)+') LIMIT 12',tuple(po_ids))] if po_ids else []
         c.execute('INSERT OR IGNORE INTO upload_reviews(actor_id,filename,sha256,content,extracted,kind,po_id) VALUES(?,?,?,?,?,?,?)',(request.state.user['id'],filename,digest,content,text,kind,po_id))
         row=c.execute('SELECT * FROM upload_reviews WHERE actor_id=? AND sha256=?',(request.state.user['id'],digest)).fetchone()
-        return {'id':row['id'],'filename':filename,'kind':row['kind'],'po_id':row['po_id'],'text':row['extracted'],'state':row['state'],'workbook':workbook}
+        return {'id':row['id'],'filename':filename,'kind':row['kind'],'po_id':row['po_id'],'text':row['extracted'],'state':row['state'],'workbook':workbook,'candidates':candidates,'references':sorted(refs) if not matches else sorted(matches)}
 
 
 @app.get('/api/uploads/{review_id}')
@@ -84,7 +85,7 @@ def review_detail(review_id:int,request:Request):
     access(request)
     with db() as c:
         r=get_review(c,review_id,request.state.user)
-        return {k:r[k] for k in ('id','filename','kind','po_id','extracted','state','result')}
+        return {**{k:r[k] for k in ('id','filename','kind','po_id','extracted','state','result')}, 'candidates':[dict(x) for x in c.execute('SELECT id,number,region FROM pos WHERE id=?',(r['po_id'],))] if r['po_id'] else []}
 
 
 @app.get('/api/uploads/{review_id}/source')

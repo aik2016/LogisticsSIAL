@@ -132,6 +132,7 @@ Lot number: 122604099E
         upload=preview.json()['id']
         submitted=self.client.post(f'/api/uploads/{upload}/submit',json={'kind':'Full invoice','po_id':po,'text':source})
         self.assertIn('Booked 100 pcs',submitted.json()['result'])
+        before_stock=next(x for x in self.client.get('/api/dashboard').json()['stock'] if x['code']=='CTND-200')
         row=next(x for x in self.client.get('/api/uploads').json() if x['id']==upload)
         self.assertTrue(row['delivery_prompt'])
         pending=self.client.post(f'/api/uploads/{upload}/delivery',json={'delivered':False})
@@ -147,6 +148,14 @@ Lot number: 122604099E
         self.assertEqual(delivered_row['invoice_status'],'delivered')
         self.assertEqual(delivered_row['po_status'],'delivered')
         self.assertEqual(delivered_row['missing_documents'],['GR','MRR'])
+        po_row=next(x for x in self.client.get('/api/dashboard').json()['pos'] if x['id']==po)
+        self.assertEqual(po_row['status'],'delivered')
+        self.assertEqual((po_row['delivered_qty'],po_row['remaining_qty'],po_row['booked_qty']),(100,0,0))
+        self.assertFalse(po_row['is_outstanding'])
+        stock_row=next(x for x in self.client.get('/api/dashboard').json()['stock'] if x['code']=='CTND-200')
+        self.assertEqual(stock_row['physical'],before_stock['physical']-100)
+        self.assertEqual(stock_row['booked'],before_stock['booked']-100)
+        self.assertEqual(stock_row['free'],before_stock['free'])
 
     def test_rejected_delivery_releases_booking_and_requests_form(self):
         from datetime import timedelta

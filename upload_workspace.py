@@ -8,7 +8,7 @@ from pathlib import Path
 from fastapi import File, UploadFile, Request, HTTPException
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
-from app import app, db
+from app import app, db, business_today
 from intake import read_upload, extract_text, identify_document
 from enhancements import permitted, record
 
@@ -21,6 +21,8 @@ with db() as c:
     for table in ('upload_reviews','po_documents'):
         if 'deleted_at' not in [row['name'] for row in c.execute(f'PRAGMA table_info({table})')]:
             c.execute(f'ALTER TABLE {table} ADD COLUMN deleted_at TEXT')
+    if 'delivery_reply' not in [row['name'] for row in c.execute('PRAGMA table_info(upload_reviews)')]:
+        c.execute("ALTER TABLE upload_reviews ADD COLUMN delivery_reply TEXT DEFAULT ''")
 
 
 def access(request):
@@ -33,11 +35,23 @@ def get_review(c,review_id,user):
     return row
 
 
+def upload_delivery(c,row):
+    if row['kind']!='Full invoice' or not row['po_id'] or not row['result'].startswith(('Booked ','Already booked')):
+        return {}
+    comparison=__import__('full_invoice').compare_full_invoice(row['extracted'])
+    invoice=c.execute('SELECT id,status,asn_date,delivered_at FROM invoices WHERE po_id=? AND asn_number=? ORDER BY id DESC LIMIT 1',(row['po_id'],comparison['asn'])).fetchone()
+    if not invoice:return {}
+    date=invoice['asn_date'] or comparison['asn_delivery_date']
+    return {'invoice_id':invoice['id'],'invoice_status':invoice['status'],'asn_delivery_date':date,
+            'delivery_reply':row['delivery_reply'] or '',
+            'delivery_prompt':bool(date and date<=business_today().isoformat() and invoice['status'] in ('booked','dispatched'))}
+
+
 @app.get('/api/uploads')
 def list_uploads(request:Request):
     access(request)
     with db() as c:
-        return [dict(r) for r in c.execute('''SELECT id,filename,kind,po_id,state,result,created_at FROM upload_reviews
+        return [{k:r[k] for k in ('id','filename','kind','po_id','state','result','created_at')}|upload_delivery(c,r) for r in c.execute('''SELECT id,filename,kind,po_id,state,result,created_at,extracted,delivery_reply FROM upload_reviews
           WHERE deleted_at IS NULL AND (actor_id=? OR ?) ORDER BY id DESC LIMIT 100''',(request.state.user['id'],request.state.user['is_admin']))]
 
 
@@ -78,6 +92,10 @@ async def preview_upload(request:Request,file:UploadFile=File(...)):
                 po_ids.update(r[0] for r in c.execute('''SELECT po_id FROM po_invoice_numbers WHERE number=?
                   UNION SELECT p.id FROM pos p JOIN source_status s ON s.po_number=p.number WHERE s.invoice_reference=?''',(ref.upper(),ref.upper())))
         po_id=next(iter(po_ids)) if len(po_ids)==1 and len(matches)<=1 else None
+        if kind=='Full invoice':
+            detected=__import__('full_invoice').compare_full_invoice(text)['po']
+            labeled=c.execute('SELECT id FROM pos WHERE number=?',(detected,)).fetchone()
+            if labeled:po_id=labeled['id'];po_ids.add(po_id)
         candidates=[dict(x) for x in c.execute('SELECT id,number,region FROM pos WHERE id IN ('+','.join('?' for _ in po_ids)+') LIMIT 12',tuple(po_ids))] if po_ids else []
         c.execute('INSERT OR IGNORE INTO upload_reviews(actor_id,filename,sha256,content,extracted,kind,po_id) VALUES(?,?,?,?,?,?,?)',(request.state.user['id'],filename,digest,content,text,kind,po_id))
         row=c.execute('SELECT * FROM upload_reviews WHERE actor_id=? AND sha256=?',(request.state.user['id'],digest)).fetchone()
@@ -92,7 +110,31 @@ def review_detail(review_id:int,request:Request):
     access(request)
     with db() as c:
         r=get_review(c,review_id,request.state.user)
-        return {**{k:r[k] for k in ('id','filename','kind','po_id','extracted','state','result')}, 'comparison':__import__('full_invoice').compare_full_invoice(r['extracted']) if r['kind']=='Full invoice' else None, 'candidates':[dict(x) for x in c.execute('SELECT id,number,region FROM pos WHERE id=?',(r['po_id'],))] if r['po_id'] else []}
+        return {**{k:r[k] for k in ('id','filename','kind','po_id','extracted','state','result')}, **upload_delivery(c,r), 'comparison':__import__('full_invoice').compare_full_invoice(r['extracted']) if r['kind']=='Full invoice' else None, 'candidates':[dict(x) for x in c.execute('SELECT id,number,region FROM pos WHERE id=?',(r['po_id'],))] if r['po_id'] else []}
+
+
+class DeliveryReply(BaseModel):
+    delivered:bool
+
+
+@app.post('/api/uploads/{review_id}/delivery')
+def confirm_upload_delivery(review_id:int,value:DeliveryReply,request:Request):
+    access(request)
+    with db() as c:
+        row=get_review(c,review_id,request.state.user)
+        delivery=upload_delivery(c,row)
+        if not delivery or not delivery['asn_delivery_date'] or delivery['asn_delivery_date']>business_today().isoformat():
+            raise HTTPException(409,'This ASN delivery date has not arrived or the shipment was not booked')
+        if delivery['invoice_status'] not in ('booked','dispatched'):
+            raise HTTPException(409,'Shipment status has already changed')
+        if value.delivered:
+            from app import invoice_status, Status
+            invoice_status(delivery['invoice_id'],Status(status='delivered',confirmed=True))
+            reply='Delivered'
+        else:reply='Not delivered'
+        c.execute('UPDATE upload_reviews SET delivery_reply=? WHERE id=?',(reply,review_id))
+        record(c,request.state.user,'ASN delivery checked',f"{row['filename']}: {reply} for planned date {delivery['asn_delivery_date']}",row['po_id'])
+        return {'result':reply,'invoice_id':delivery['invoice_id']}
 
 
 @app.get('/api/uploads/{review_id}/source')

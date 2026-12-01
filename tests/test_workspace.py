@@ -80,12 +80,14 @@ BATCH NUMBER MANUFACTURING DATE
 122604011E 400 25-04-2026 24-04-2031 EA 100%
 \fSial Medical Tax Invoice INV/2026/00005
 PO Number: 3001999001
+Related framework PO: 4600888001
 SR 336.00 SR 0.00 SR 0.84 الوحدات400.00 [CTND-200]
 Lot number: 122604011E
 '''
         with patch('upload_workspace.extract_text',return_value=source):
             preview=self.client.post('/api/uploads/preview',files={'file':('matched-full.pdf',b'%PDF-matched-full-workspace')})
         self.assertEqual(preview.status_code,200,preview.text)
+        self.assertEqual(preview.json()['po_id'],po)
         self.assertEqual(preview.json()['comparison']['asn_delivery_date'],'2026-12-05')
         upload=preview.json()['id']
         result=self.client.post(f'/api/uploads/{upload}/submit',json={'kind':'Full invoice','po_id':po,'text':source})
@@ -100,6 +102,47 @@ Lot number: 122604011E
         dashboard=self.client.get('/api/dashboard').json()
         booked=next(p for p in dashboard['pos'] if p['id']==po)
         self.assertEqual((booked['booked_qty'],booked['unbooked_qty']),(400,400))
+
+    def test_delivery_question_updates_booked_shipment(self):
+        from datetime import timedelta
+        from app import business_today
+        due=(business_today()-timedelta(days=1)).strftime('%d-%m-%Y')
+        with db() as c:
+            po=c.execute("INSERT INTO pos(number,kind,added_from_pdf) VALUES('3001999002','marketplace',1)").lastrowid
+            c.execute("INSERT OR IGNORE INTO items(code) VALUES('CTND-200')")
+            c.execute("INSERT INTO po_lines(po_id,line_no,item_code,quantity,due_date) VALUES(?,'00010','CTND-200',100,'2027-02-01')",(po,))
+            c.execute("INSERT INTO batches(item_code,batch_no,quantity) VALUES('CTND-200','122604099E',100)")
+        source=f'''ASN ID: 5060-261130-999999
+ASN Number: 5060-261130-999999
+PO Number: 3001999002
+Invoice Number: M-INV-99999
+Status: Approved
+Delivery Date: {due}
+CTND-200
+00010 x x x 01-02-2027 100 0 100
+BATCH NUMBER MANUFACTURING DATE
+122604099E 100 25-04-2026 24-04-2031 EA 100%
+\fSial Medical Tax Invoice INV/2026/99999
+PO Number: 3001999002
+SR 84.00 SR 0.00 SR 0.84 الوحدات100.00 [CTND-200]
+Lot number: 122604099E
+'''
+        with patch('upload_workspace.extract_text',return_value=source):
+            preview=self.client.post('/api/uploads/preview',files={'file':('delivery-full.pdf',b'%PDF-delivery-full-workspace')})
+        upload=preview.json()['id']
+        submitted=self.client.post(f'/api/uploads/{upload}/submit',json={'kind':'Full invoice','po_id':po,'text':source})
+        self.assertIn('Booked 100 pcs',submitted.json()['result'])
+        row=next(x for x in self.client.get('/api/uploads').json() if x['id']==upload)
+        self.assertTrue(row['delivery_prompt'])
+        pending=self.client.post(f'/api/uploads/{upload}/delivery',json={'delivered':False})
+        self.assertEqual(pending.json()['result'],'Not delivered')
+        with db() as c:self.assertEqual(c.execute("SELECT status FROM invoices WHERE po_id=?",(po,)).fetchone()[0],'booked')
+        confirmed=self.client.post(f'/api/uploads/{upload}/delivery',json={'delivered':True})
+        self.assertEqual(confirmed.json()['result'],'Delivered')
+        with db() as c:
+            self.assertEqual(c.execute("SELECT status FROM invoices WHERE po_id=?",(po,)).fetchone()[0],'delivered')
+            self.assertEqual(c.execute("SELECT quantity FROM batches WHERE batch_no='122604099E'").fetchone()[0],0)
+        self.assertFalse(next(x for x in self.client.get('/api/uploads').json() if x['id']==upload)['delivery_prompt'])
 
     def test_received_report_dates_and_charts(self):
         import io

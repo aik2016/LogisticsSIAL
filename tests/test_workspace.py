@@ -142,7 +142,47 @@ Lot number: 122604099E
         with db() as c:
             self.assertEqual(c.execute("SELECT status FROM invoices WHERE po_id=?",(po,)).fetchone()[0],'delivered')
             self.assertEqual(c.execute("SELECT quantity FROM batches WHERE batch_no='122604099E'").fetchone()[0],0)
-        self.assertFalse(next(x for x in self.client.get('/api/uploads').json() if x['id']==upload)['delivery_prompt'])
+        delivered_row=next(x for x in self.client.get('/api/uploads').json() if x['id']==upload)
+        self.assertFalse(delivered_row['delivery_prompt'])
+        self.assertEqual(delivered_row['invoice_status'],'delivered')
+        self.assertEqual(delivered_row['po_status'],'delivered')
+        self.assertEqual(delivered_row['missing_documents'],['GR','MRR'])
+
+    def test_rejected_delivery_releases_booking_and_requests_form(self):
+        from datetime import timedelta
+        from app import business_today
+        due=(business_today()-timedelta(days=1)).strftime('%d-%m-%Y')
+        with db() as c:
+            po=c.execute("INSERT INTO pos(number,kind,added_from_pdf) VALUES('4600999003','tender',1)").lastrowid
+            c.execute("INSERT OR IGNORE INTO items(code) VALUES('RIB-35')")
+            c.execute("INSERT INTO po_lines(po_id,line_no,item_code,quantity,due_date) VALUES(?,'00010','RIB-35',100,'2027-02-01')",(po,))
+            c.execute("INSERT INTO batches(item_code,batch_no,quantity) VALUES('RIB-35','122604099R',100)")
+        source=f'''ASN ID: 5060-261130-999998
+ASN Number: 5060-261130-999998
+PO Number: 4600999003
+Invoice Number: T-INV-99998
+Status: Approved
+Delivery Date: {due}
+RIB-35
+00010 x x x 01-02-2027 100 0 100
+BATCH NUMBER MANUFACTURING DATE
+122604099R 100 25-04-2026 24-04-2031 EA 100%
+\fSial Medical Tax Invoice INV/2026/99998
+PO Number: 4600999003
+SR 84.00 SR 0.00 SR 0.84 الوحدات100.00 [RIB-35]
+Lot number: 122604099R
+'''
+        with patch('upload_workspace.extract_text',return_value=source):
+            preview=self.client.post('/api/uploads/preview',files={'file':('rejected-full.pdf',b'%PDF-rejected-full-workspace')})
+        upload=preview.json()['id']
+        self.assertIn('Booked 100 pcs',self.client.post(f'/api/uploads/{upload}/submit',json={'kind':'Full invoice','po_id':po,'text':source}).json()['result'])
+        response=self.client.post(f'/api/uploads/{upload}/delivery',json={'outcome':'rejected'})
+        self.assertEqual(response.status_code,200,response.text)
+        row=next(x for x in self.client.get('/api/uploads').json() if x['id']==upload)
+        self.assertEqual((row['invoice_status'],row['po_status']),('cancelled','asn_rejected'))
+        self.assertEqual(row['missing_documents'],['Rejection Form'])
+        with db() as c:
+            self.assertEqual(c.execute("SELECT quantity FROM batches WHERE batch_no='122604099R'").fetchone()[0],100)
 
     def test_received_report_dates_and_charts(self):
         import io

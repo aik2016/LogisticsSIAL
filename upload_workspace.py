@@ -39,11 +39,22 @@ def upload_delivery(c,row):
     if row['kind']!='Full invoice' or not row['po_id'] or not row['result'].startswith(('Booked ','Already booked')):
         return {}
     comparison=__import__('full_invoice').compare_full_invoice(row['extracted'])
-    invoice=c.execute('SELECT id,status,asn_date,delivered_at FROM invoices WHERE po_id=? AND asn_number=? ORDER BY id DESC LIMIT 1',(row['po_id'],comparison['asn'])).fetchone()
+    invoice=c.execute('''SELECT i.id,i.status,i.asn_date,i.delivered_at,p.number po_number,p.status po_status,
+        COALESCE((SELECT SUM(quantity) FROM invoice_lines WHERE invoice_id=i.id),0) booked_qty
+        FROM invoices i JOIN pos p ON p.id=i.po_id
+        WHERE i.po_id=? AND i.asn_number=? ORDER BY i.id DESC LIMIT 1''',(row['po_id'],comparison['asn'])).fetchone()
     if not invoice:return {}
     date=invoice['asn_date'] or comparison['asn_delivery_date']
+    required=[]
+    if invoice['status'] in ('delivered','gr_issued','uploaded','paid'):
+        required=['GR'] if invoice['po_number'].startswith(('4300','4600')) else ['GR','MRR']
+    elif invoice['status']=='cancelled' or row['delivery_reply'] in ('Rejected','Cancelled'):
+        required=['Rejection Form']
+    attached={r[0] for r in c.execute('SELECT document_type FROM po_documents WHERE po_id=? AND deleted_at IS NULL',(row['po_id'],))}
     return {'invoice_id':invoice['id'],'invoice_status':invoice['status'],'asn_delivery_date':date,
-            'delivery_reply':row['delivery_reply'] or '',
+            'delivery_reply':row['delivery_reply'] or '', 'po_status':invoice['po_status'],
+            'po_number':invoice['po_number'],'booked_qty':invoice['booked_qty'],
+            'missing_documents':[kind for kind in required if kind not in attached],
             'delivery_prompt':bool(date and date<=business_today().isoformat() and invoice['status'] in ('booked','dispatched'))}
 
 
@@ -114,7 +125,8 @@ def review_detail(review_id:int,request:Request):
 
 
 class DeliveryReply(BaseModel):
-    delivered:bool
+    delivered:bool|None=None
+    outcome:str|None=None
 
 
 @app.post('/api/uploads/{review_id}/delivery')
@@ -127,10 +139,18 @@ def confirm_upload_delivery(review_id:int,value:DeliveryReply,request:Request):
             raise HTTPException(409,'This ASN delivery date has not arrived or the shipment was not booked')
         if delivery['invoice_status'] not in ('booked','dispatched'):
             raise HTTPException(409,'Shipment status has already changed')
-        if value.delivered:
+        outcome=value.outcome or ('delivered' if value.delivered else 'not_yet')
+        if outcome not in ('delivered','not_yet','cancelled','rejected'):
+            raise HTTPException(422,'Choose a delivery outcome')
+        if outcome=='delivered':
             from app import invoice_status, Status
             invoice_status(delivery['invoice_id'],Status(status='delivered',confirmed=True))
             reply='Delivered'
+        elif outcome in ('cancelled','rejected'):
+            from app import invoice_status, Status
+            invoice_status(delivery['invoice_id'],Status(status='cancelled',confirmed=True))
+            reply=outcome.title()
+            c.execute('UPDATE pos SET status=? WHERE id=?',('asn_cancelled' if outcome=='cancelled' else 'asn_rejected',row['po_id']))
         else:reply='Not delivered'
         c.execute('UPDATE upload_reviews SET delivery_reply=? WHERE id=?',(reply,review_id))
         record(c,request.state.user,'ASN delivery checked',f"{row['filename']}: {reply} for planned date {delivery['asn_delivery_date']}",row['po_id'])

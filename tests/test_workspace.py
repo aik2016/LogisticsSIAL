@@ -72,3 +72,15 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual(len(book['Overview']._charts),1)
         self.assertEqual(self.client.get('/api/reports/received.xlsx?start=bad').status_code,422)
         self.assertEqual(self.client.get('/api/reports/received.xlsx?start=2026-12-01&end=2026-11-01').status_code,422)
+
+    def test_remove_upload_hides_linked_document(self):
+        with patch('upload_workspace.extract_text',return_value='Goods receipt PO 4600888001'):
+            response=self.client.post('/api/uploads/preview',files={'file':('remove.pdf',b'%PDF-delete-workspace')})
+        self.assertEqual(response.status_code,200,response.text)
+        upload=response.json()['id']
+        submitted=self.client.post(f'/api/uploads/{upload}/submit',json={'kind':'GR','po_id':self.po,'text':'Goods receipt PO 4600888001'})
+        self.assertEqual(submitted.status_code,200,submitted.text)
+        removed=self.client.delete(f'/api/uploads/{upload}')
+        self.assertEqual(removed.status_code,200,removed.text)
+        self.assertFalse(any(r['id']==upload for r in self.client.get('/api/uploads').json()))
+        self.assertFalse(any(d['filename']=='remove.pdf' for d in self.client.get(f'/api/pos/{self.po}/documents').json()))

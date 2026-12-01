@@ -18,6 +18,9 @@ with db() as c:
       sha256 TEXT NOT NULL, content BLOB NOT NULL, extracted TEXT NOT NULL DEFAULT '',
       kind TEXT DEFAULT '', po_id INTEGER, state TEXT DEFAULT 'review', result TEXT DEFAULT '',
       created_at TEXT DEFAULT CURRENT_TIMESTAMP, UNIQUE(actor_id,sha256))''')
+    for table in ('upload_reviews','po_documents'):
+        if 'deleted_at' not in [row['name'] for row in c.execute(f'PRAGMA table_info({table})')]:
+            c.execute(f'ALTER TABLE {table} ADD COLUMN deleted_at TEXT')
 
 
 def access(request):
@@ -26,7 +29,7 @@ def access(request):
 
 def get_review(c,review_id,user):
     row=c.execute('SELECT * FROM upload_reviews WHERE id=?',(review_id,)).fetchone()
-    if not row or (not user['is_admin'] and row['actor_id']!=user['id']):raise HTTPException(404,'Upload not found')
+    if not row or row['deleted_at'] or (not user['is_admin'] and row['actor_id']!=user['id']):raise HTTPException(404,'Upload not found')
     return row
 
 
@@ -35,7 +38,7 @@ def list_uploads(request:Request):
     access(request)
     with db() as c:
         return [dict(r) for r in c.execute('''SELECT id,filename,kind,po_id,state,result,created_at FROM upload_reviews
-          WHERE actor_id=? OR ? ORDER BY id DESC LIMIT 100''',(request.state.user['id'],request.state.user['is_admin']))]
+          WHERE deleted_at IS NULL AND (actor_id=? OR ?) ORDER BY id DESC LIMIT 100''',(request.state.user['id'],request.state.user['is_admin']))]
 
 
 @app.post('/api/uploads/preview')
@@ -124,7 +127,7 @@ def submit(review_id:int,value:Approval,request:Request):
         if value.kind=='Full invoice':
             comparison=__import__('full_invoice').compare_full_invoice(value.text)
             if comparison['po'] and comparison['po']!=po['number']:raise HTTPException(409,'Full invoice PO number does not match selected PO')
-        existing=c.execute('SELECT id,po_id FROM po_documents WHERE sha256=?',(r['sha256'],)).fetchone()
+        existing=c.execute('SELECT id,po_id FROM po_documents WHERE sha256=? AND deleted_at IS NULL',(r['sha256'],)).fetchone()
         if existing:
             if existing['po_id']!=value.po_id:raise HTTPException(409,'This document is already attached to another PO')
             result='Already attached; no duplicate changes applied'
@@ -183,3 +186,20 @@ async def submit_workbook(review_id:int,value:WorkbookApproval,request:Request):
         c.execute('UPDATE upload_reviews SET kind=?,state=?,result=? WHERE id=?',(value.kind,state,json.dumps(result),review_id))
         record(c,request.state.user,'Workbook updated',filename+' · '+state)
     return result
+
+
+@app.delete('/api/uploads/{review_id}')
+def delete_upload(review_id:int,request:Request):
+    access(request)
+    with db() as c:
+        c.execute('BEGIN IMMEDIATE')
+        review=get_review(c,review_id,request.state.user)
+        linked=c.execute('SELECT id,document_type,evidence FROM po_documents WHERE sha256=? AND deleted_at IS NULL',(review['sha256'],)).fetchall()
+        if linked and not request.state.user['is_admin']:
+            raise HTTPException(403,'An admin must remove a file already attached to a PO')
+        if any(d['document_type'] in ('ASN','Odoo Invoice') and d['evidence'] and 'Booked' in d['evidence'] for d in linked):
+            raise HTTPException(409,'This file created a booking. Correct or return the booking before removing its evidence.')
+        c.execute('UPDATE upload_reviews SET deleted_at=CURRENT_TIMESTAMP,state="deleted" WHERE id=?',(review_id,))
+        for doc in linked:c.execute('UPDATE po_documents SET deleted_at=CURRENT_TIMESTAMP WHERE id=?',(doc['id'],))
+        record(c,request.state.user,'Upload removed',review['filename']+' · hidden from active records',review['po_id'])
+    return {'ok':True,'linked_documents':len(linked)}

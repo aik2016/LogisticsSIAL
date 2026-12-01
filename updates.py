@@ -240,11 +240,11 @@ def stored_file(c, po_id, filename, content):
 @app.get('/api/pos/{po_id}/documents')
 def list_documents(po_id: int):
     with db() as c:
-        return rows(c, 'SELECT id,po_id,filename,document_type,uploaded_at FROM po_documents WHERE po_id=? ORDER BY id DESC', (po_id,))
+        return rows(c, 'SELECT id,po_id,filename,document_type,uploaded_at FROM po_documents WHERE po_id=? AND deleted_at IS NULL ORDER BY id DESC', (po_id,))
 
 
 def document_access(c,document_id,request):
-    row=c.execute('SELECT d.filename,d.stored_name,d.po_id FROM po_documents d WHERE d.id=?',(document_id,)).fetchone()
+    row=c.execute('SELECT d.filename,d.stored_name,d.po_id FROM po_documents d WHERE d.id=? AND d.deleted_at IS NULL',(document_id,)).fetchone()
     if not row:fail('Document not found',404)
     u=request.state.user
     if u['role']=='warehouse':
@@ -335,7 +335,7 @@ def merge_invoice_package(po_id:int,request:Request):
         number=c.execute('SELECT number FROM po_invoice_numbers WHERE po_id=?',(po_id,)).fetchone()
         invoice=(number['number'] if number else task['invoice_number'] if task else '').strip()
         if not invoice or not re.fullmatch(r'[A-Za-z0-9_-]{1,40}',invoice):fail('Assign an invoice number first')
-        docs=rows(c,'SELECT * FROM po_documents WHERE po_id=? ORDER BY id DESC',(po_id,))
+        docs=rows(c,'SELECT * FROM po_documents WHERE po_id=? AND deleted_at IS NULL ORDER BY id DESC',(po_id,))
         by_type={}
         for doc in docs:by_type.setdefault(doc['document_type'],doc)
         if po['kind']=='marketplace':

@@ -257,7 +257,7 @@ class Task(BaseModel):
     details: str = ''
 
 
-RELEASE='20261201-full-invoice.1'
+RELEASE='20261201-review-delete.1'
 
 @app.get('/release')
 def release():
@@ -402,7 +402,7 @@ def dashboard_data():
                     JOIN invoices v ON v.id=il.invoice_id WHERE v.status IN ('booked','dispatched')
                     GROUP BY il.po_line_id) r ON r.po_line_id=l.id ORDER BY l.due_date""")],
                 'reminders':reminders, 'urgent':urgent,
-                'documents':rows(c,'SELECT d.id,d.po_id,d.filename,d.document_type,d.uploaded_at,d.evidence FROM po_documents d ORDER BY d.id DESC'),
+                'documents':rows(c,'SELECT d.id,d.po_id,d.filename,d.document_type,d.uploaded_at,d.evidence FROM po_documents d WHERE d.deleted_at IS NULL ORDER BY d.id DESC'),
                 'regional_rows':region_rows,
                 'assigned_invoice_numbers':rows(c,'SELECT n.po_id,n.number FROM po_invoice_numbers n'),
                 'status_options':rows(c,'SELECT key,value FROM settings WHERE key IN ("po_status_options","invoice_status_options")')}

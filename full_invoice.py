@@ -49,7 +49,5 @@ def compare_full_invoice(text):
             if lot[key]!=other[key]:issues.append(f"Batch {lot['batch']}: {key} differs (ASN {lot[key]}, invoice {other[key]})")
     for lot in invoice_lots:
         if not any(x['batch']==lot['batch'] for x in asn_lots):issues.append(f"Invoice batch {lot['batch']} is missing from ASN")
-    for line in asn['lines']:
-        total=sum(x['quantity'] for x in line['batches'])
-        if total!=line['booked']:issues.append(f"ASN line {line['number']}: booked {line['booked']} but batch quantities total {total}")
+    # ASN 'Booked QTY' may be a pre-shipment PO balance; batch rows describe this shipment.
     return {'po':po,'asn':asn.get('asn',''),'asn_lots':asn_lots,'invoice_lots':invoice_lots,'issues':list(dict.fromkeys(issues)),'matched':not issues}

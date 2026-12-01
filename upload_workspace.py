@@ -64,7 +64,8 @@ async def preview_upload(request:Request,file:UploadFile=File(...)):
     else:
         text=extract_text(content)
         kind=identify_document(text) or ''
-        if 'ASN ID' in text:kind='ASN'
+        if 'ASN Number' in text and ('Tax Invoice' in text or 'Invoice Number : T-INV' in text):kind='Full invoice'
+        elif 'ASN ID' in text:kind='ASN'
     matches=set(re.findall(r'\b(?:300\d{7}|4[36]00\d{6})\b',text))
     with db() as c:
         po_ids={r['id'] for number in matches for r in c.execute('SELECT id FROM pos WHERE number=?',(number,))}
@@ -77,7 +78,7 @@ async def preview_upload(request:Request,file:UploadFile=File(...)):
         candidates=[dict(x) for x in c.execute('SELECT id,number,region FROM pos WHERE id IN ('+','.join('?' for _ in po_ids)+') LIMIT 12',tuple(po_ids))] if po_ids else []
         c.execute('INSERT OR IGNORE INTO upload_reviews(actor_id,filename,sha256,content,extracted,kind,po_id) VALUES(?,?,?,?,?,?,?)',(request.state.user['id'],filename,digest,content,text,kind,po_id))
         row=c.execute('SELECT * FROM upload_reviews WHERE actor_id=? AND sha256=?',(request.state.user['id'],digest)).fetchone()
-        return {'id':row['id'],'filename':filename,'kind':row['kind'],'po_id':row['po_id'],'text':row['extracted'],'state':row['state'],'workbook':workbook,'candidates':candidates,'references':sorted(refs) if not matches else sorted(matches)}
+        return {'id':row['id'],'filename':filename,'kind':row['kind'],'po_id':row['po_id'],'text':row['extracted'],'state':row['state'],'workbook':workbook,'comparison':__import__('full_invoice').compare_full_invoice(text) if kind=='Full invoice' else None,'candidates':candidates,'references':sorted(refs) if not matches else sorted(matches)}
 
 
 @app.get('/api/uploads/{review_id}')
@@ -109,7 +110,7 @@ def submit(review_id:int,value:Approval,request:Request):
     access(request)
     from updates import DOCS
     from booking_documents import apply_evidence
-    allowed={'PO','GR','MRR','RCV','ASN','Invoice','Odoo Invoice','Rejection Form','Delivery Note','Other'}
+    allowed={'PO','GR','MRR','RCV','ASN','Invoice','Odoo Invoice','Rejection Form','Delivery Note','Full invoice','Other'}
     if value.kind not in allowed:raise HTTPException(422,'Choose a document type')
     with db() as c:
         c.execute('BEGIN IMMEDIATE')
@@ -120,6 +121,9 @@ def submit(review_id:int,value:Approval,request:Request):
         if value.kind=='MRR' and po['number'].startswith(('4300','4600')):raise HTTPException(422,'MRR is not required for this PO family')
         source_pos=set(re.findall(r'\b(?:300\d{7}|4[36]00\d{6})\b',r['extracted']))
         if source_pos and po['number'] not in source_pos:raise HTTPException(409,'Selected PO does not match the source document')
+        if value.kind=='Full invoice':
+            comparison=__import__('full_invoice').compare_full_invoice(value.text)
+            if comparison['po'] and comparison['po']!=po['number']:raise HTTPException(409,'Full invoice PO number does not match selected PO')
         existing=c.execute('SELECT id,po_id FROM po_documents WHERE sha256=?',(r['sha256'],)).fetchone()
         if existing:
             if existing['po_id']!=value.po_id:raise HTTPException(409,'This document is already attached to another PO')
@@ -137,6 +141,7 @@ def submit(review_id:int,value:Approval,request:Request):
                 result='Document attached'
                 if value.kind in ('ASN','Odoo Invoice'):
                     result=apply_evidence(c,doc_id,value.po_id,value.kind,value.text,request.state.user)
+                if value.kind=='Full invoice':result='Comparison matched' if comparison['matched'] else 'Review differences: '+ '; '.join(comparison['issues'])
                 record(c,request.state.user,'Document submitted',f"{r['filename']}: {result}",value.po_id)
             except Exception:
                 path.unlink(missing_ok=True)

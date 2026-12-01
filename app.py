@@ -257,7 +257,7 @@ class Task(BaseModel):
     details: str = ''
 
 
-RELEASE='20261130-workspace.1'
+RELEASE='20261201-full-invoice.1'
 
 @app.get('/release')
 def release():

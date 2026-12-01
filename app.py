@@ -257,7 +257,7 @@ class Task(BaseModel):
     details: str = ''
 
 
-RELEASE='20261201-shipment-total.1'
+RELEASE='20261201-full-booking.1'
 
 @app.get('/release')
 def release():
@@ -354,7 +354,8 @@ def dashboard_data():
             if c.execute('SELECT 1 FROM po_remaining_snapshot WHERE po_id=? LIMIT 1',(p['id'],)).fetchone():
                 p['delivered_qty']=max(0,(p['ordered_qty'] or 0)-po_remaining.get(p['id'],0))
             p['remaining_qty']=po_remaining.get(p['id'],0)
-            p['unbooked_qty']=max(0,p['remaining_qty']-reserved_by_po.get(p['id'],0))
+            p['booked_qty']=reserved_by_po.get(p['id'],0)
+            p['unbooked_qty']=max(0,p['remaining_qty']-p['booked_qty'])
 
             p['is_outstanding']=bool(p['unbooked_qty']>0 and (p['number'] in regional_pos or p['added_from_pdf']) and not p['archived'] and p['status']!='dispatched')
             if p['number'] in ('4600137745','4600163415'): p['is_outstanding']=False
@@ -517,7 +518,7 @@ def reserve_invoice(v:Invoice, connection=None):
         assigned=c.execute('SELECT number FROM po_invoice_numbers WHERE po_id=?',(v.po_id,)).fetchone()
         if assigned and reference!=assigned['number']:missing('Use the invoice number already assigned to this PO')
         legacy=bool(__import__('re').fullmatch(r'(?:0\d{2,}|N\d{2,})',reference))
-        if not legacy and not __import__('re').fullmatch(prefix+r'\d{4,}',reference): missing(f'Invoice number must start with {prefix}, 000, or N00')
+        if not legacy and not __import__('re').fullmatch(prefix+r'(?:\d{4,}|-INV-\d{4,})',reference): missing(f'Invoice number must start with {prefix}, {prefix}-INV-, 000, or N00')
         reserved=c.execute('SELECT po_id FROM po_invoice_numbers WHERE number=?',(reference,)).fetchone()
         if reserved and reserved['po_id']!=v.po_id:raise HTTPException(409,{'message':'Invoice number assigned to another PO'})
         existing_number=c.execute('''SELECT i.id,i.po_id,p.number po_number FROM invoices i JOIN pos p ON p.id=i.po_id

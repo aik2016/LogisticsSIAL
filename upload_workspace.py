@@ -115,13 +115,13 @@ class Approval(BaseModel):
 def submit(review_id:int,value:Approval,request:Request):
     access(request)
     from updates import DOCS
-    from booking_documents import apply_evidence
+    from booking_documents import apply_evidence, apply_full_invoice
     allowed={'PO','GR','MRR','RCV','ASN','Invoice','Odoo Invoice','Rejection Form','Delivery Note','Full invoice','Other'}
     if value.kind not in allowed:raise HTTPException(422,'Choose a document type')
     with db() as c:
         c.execute('BEGIN IMMEDIATE')
         r=get_review(c,review_id,request.state.user)
-        if r['state']=='completed':return {'result':r['result'],'duplicate':True}
+        if r['state']=='completed' and (value.kind!='Full invoice' or r['result'].startswith(('Booked ','Already booked'))):return {'result':r['result'],'duplicate':True}
         po=c.execute('SELECT * FROM pos WHERE id=?',(value.po_id,)).fetchone()
         if not po:raise HTTPException(422,'Choose an existing PO. For a new PO, use Create PO from this file.')
         if value.kind=='MRR' and po['number'].startswith(('4300','4600')):raise HTTPException(422,'MRR is not required for this PO family')
@@ -134,7 +134,11 @@ def submit(review_id:int,value:Approval,request:Request):
         if existing:
             if existing['po_id']!=value.po_id:raise HTTPException(409,'This document is already attached to another PO')
             result='Already attached; no duplicate changes applied'
-            if r['state']=='needs_review' and value.kind in ('ASN','Odoo Invoice'):
+            if value.kind=='Full invoice' and r['result'] not in ('', 'Document attached') and not r['result'].startswith(('Booked ','Review','Comparison matched')):
+                result=r['result']
+            elif value.kind=='Full invoice':
+                result=apply_full_invoice(c,existing['id'],value.po_id,value.text,request.state.user,comparison)
+            elif r['state']=='needs_review' and value.kind in ('ASN','Odoo Invoice'):
                 result=apply_evidence(c,existing['id'],value.po_id,value.kind,value.text,request.state.user)
         else:
             content=r['content']
@@ -147,7 +151,7 @@ def submit(review_id:int,value:Approval,request:Request):
                 result='Document attached'
                 if value.kind in ('ASN','Odoo Invoice'):
                     result=apply_evidence(c,doc_id,value.po_id,value.kind,value.text,request.state.user)
-                if value.kind=='Full invoice':result='Comparison matched' if comparison['matched'] else 'Review differences: '+ '; '.join(comparison['issues'])
+                if value.kind=='Full invoice':result=apply_full_invoice(c,doc_id,value.po_id,value.text,request.state.user,comparison)
                 record(c,request.state.user,'Document submitted',f"{r['filename']}: {result}",value.po_id)
             except Exception:
                 path.unlink(missing_ok=True)

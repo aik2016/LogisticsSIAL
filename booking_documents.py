@@ -29,6 +29,48 @@ def read_asn(text):
             line['batches'].append(dict(batch=parts[0],quantity=int(parts[1].replace(',','')),manufactured=parts[2],expires=parts[3],unit=parts[4],shelf_life=parts[5]))
     return record
 
+def apply_full_invoice(c, doc_id, po_id, text, user, comparison=None):
+    """Reserve approved ASN batch allocations only after the merged invoice matches."""
+    from app import Invoice, InvoiceLine, reserve_invoice
+    from full_invoice import compare_full_invoice
+    comparison = comparison or compare_full_invoice(text)
+    def finish(result):
+        evidence={**comparison,'result':result,'delivery_confirmed':False}
+        c.execute('UPDATE po_documents SET evidence=? WHERE id=?',(json.dumps(evidence),doc_id))
+        return result
+    if not comparison['matched']:return finish('Review differences: '+'; '.join(comparison['issues']))
+    if comparison['asn_status'].lower()!='approved':return finish('Review ASN status: '+(comparison['asn_status'] or 'unreadable'))
+    if not comparison['asn'] or not comparison['asn_delivery_date']:return finish('Review ASN ID or planned delivery date')
+    po=c.execute('SELECT number,status,archived FROM pos WHERE id=?',(po_id,)).fetchone()
+    if not po or po['archived'] or po['status'] not in ('open','pending','booked','asn_booked'):
+        return finish('Review current PO status before booking')
+    existing=c.execute('SELECT id,status FROM invoices WHERE po_id=? AND asn_number=?',(po_id,comparison['asn'])).fetchall()
+    if existing:
+        if len(existing)==1 and existing[0]['status'] in ('booked','dispatched','delivered','gr_issued','uploaded','paid'):
+            return finish('Already booked · ASN '+comparison['asn'])
+        return finish('Review previous booking for this ASN')
+    allocations=[]
+    for line in comparison['asn_lines']:
+        matches=c.execute("SELECT id,item_code FROM po_lines WHERE po_id=? AND ltrim(line_no,'0')=?",(po_id,line['number'].lstrip('0'))).fetchall()
+        if len(matches)!=1 or matches[0]['item_code']!=line['item']:return finish('Review ASN PO line '+line['number'])
+        for lot in line['batches']:
+            batch=c.execute('SELECT id FROM batches WHERE batch_no=? AND item_code=?',(lot['batch'],line['item'])).fetchone()
+            if not batch or lot['unit']!='EA' or lot['quantity']<=0:return finish('Review stock batch '+lot['batch'])
+            allocations.append(InvoiceLine(po_line_id=matches[0]['id'],batch_id=batch['id'],quantity=lot['quantity']))
+    if not allocations:return finish('Review ASN batch allocations')
+    reference=(comparison['asn_invoice'] or '').strip().upper()
+    if not reference:return finish('Review supplier invoice number on ASN')
+    c.execute('SAVEPOINT full_invoice_booking')
+    try:
+        booking=reserve_invoice(Invoice(number=reference,po_id=po_id,lines=allocations,asn_number=comparison['asn'],asn_date=comparison['asn_delivery_date']),c)
+    except HTTPException as error:
+        c.execute('ROLLBACK TO full_invoice_booking')
+        return finish('Review booking: '+str(error.detail))
+    finally:c.execute('RELEASE full_invoice_booking')
+    c.execute("UPDATE pos SET status='booked',asn_number=?,asn_date=? WHERE id=?",(comparison['asn'],comparison['asn_delivery_date'],po_id))
+    c.execute("INSERT INTO po_status_events(po_id,status,reason,user_id) VALUES(?,'booked',?,?)",(po_id,'Matched full invoice and ASN '+comparison['asn'],user['id']))
+    return finish(f"Booked {comparison['asn_total']:,} pcs · PO status Booked · ASN delivery planned {comparison['asn_delivery_date']} · delivery not confirmed")
+
 def apply_evidence(c,doc_id,po_id,kind,text,user):
     from app import Invoice,InvoiceLine,reserve_invoice
     po=c.execute('SELECT * FROM pos WHERE id=?',(po_id,)).fetchone()

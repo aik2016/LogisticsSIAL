@@ -84,4 +84,4 @@ def compare_full_invoice(text):
     for lot in invoice_lots:
         if not any(x['batch']==lot['batch'] for x in asn_lots):issues.append(f"Invoice batch {lot['batch']} is missing from ASN")
     # ASN 'Booked QTY' may be a pre-shipment PO balance; batch rows describe this shipment.
-    return {'po':po,'asn':asn.get('asn',''),'asn_lots':asn_lots,'invoice_lots':invoice_lots,'asn_total':asn_total,'invoice_total':sial_total,'issues':list(dict.fromkeys(issues)),'matched':not issues}
+    return {'po':po,'asn':asn.get('asn',''),'asn_status':asn.get('status',''),'asn_delivery_date':norm_date(asn.get('delivery','')) if asn.get('delivery') else '', 'asn_invoice':asn.get('invoice',''),'asn_lines':asn.get('lines',[]),'asn_lots':asn_lots,'invoice_lots':invoice_lots,'asn_total':asn_total,'invoice_total':sial_total,'issues':list(dict.fromkeys(issues)),'matched':not issues}

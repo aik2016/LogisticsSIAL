@@ -59,6 +59,48 @@ class WorkspaceTest(unittest.TestCase):
         with db() as c:
             self.assertEqual(c.execute("SELECT COUNT(*) FROM po_documents WHERE filename='gr.pdf'").fetchone()[0],1)
 
+    def test_full_invoice_books_only_matched_approved_shipment(self):
+        with db() as c:
+            po=c.execute("INSERT INTO pos(number,kind,added_from_pdf) VALUES('3001999001','marketplace',1)").lastrowid
+            c.execute("INSERT INTO po_lines(po_id,line_no,item_code,quantity,due_date) VALUES(?,'00010','TEST-ITEM',800,'2027-02-01')",(po,))
+        # Use an item supported by the ASN reader and matching warehouse stock.
+        with db() as c:
+            c.execute("INSERT OR IGNORE INTO items(code) VALUES('CTND-200')")
+            c.execute("UPDATE po_lines SET item_code='CTND-200' WHERE po_id=?",(po,))
+            c.execute("INSERT INTO batches(item_code,batch_no,quantity) VALUES('CTND-200','122604011E',1000)")
+        source='''ASN ID: 5060-261130-625858
+ASN Number: 5060-261130-625858
+PO Number: 3001999001
+Invoice Number: M-INV-00005
+Status: Approved
+Delivery Date: 05-12-2026
+CTND-200
+00010 x x x 01-02-2027 800 0 800
+BATCH NUMBER MANUFACTURING DATE
+122604011E 400 25-04-2026 24-04-2031 EA 100%
+\fSial Medical Tax Invoice INV/2026/00005
+PO Number: 3001999001
+SR 336.00 SR 0.00 SR 0.84 الوحدات400.00 [CTND-200]
+Lot number: 122604011E
+'''
+        with patch('upload_workspace.extract_text',return_value=source):
+            preview=self.client.post('/api/uploads/preview',files={'file':('matched-full.pdf',b'%PDF-matched-full-workspace')})
+        self.assertEqual(preview.status_code,200,preview.text)
+        self.assertEqual(preview.json()['comparison']['asn_delivery_date'],'2026-12-05')
+        upload=preview.json()['id']
+        result=self.client.post(f'/api/uploads/{upload}/submit',json={'kind':'Full invoice','po_id':po,'text':source})
+        self.assertEqual(result.status_code,200,result.text)
+        self.assertIn('Booked 400 pcs',result.json()['result'])
+        self.assertIn('delivery not confirmed',result.json()['result'])
+        self.assertEqual(self.client.post(f'/api/uploads/{upload}/submit',json={'kind':'Full invoice','po_id':po,'text':source}).json()['result'],result.json()['result'])
+        with db() as c:
+            self.assertEqual(c.execute('SELECT status FROM pos WHERE id=?',(po,)).fetchone()[0],'booked')
+            self.assertEqual(c.execute('SELECT COUNT(*) FROM invoices WHERE po_id=?',(po,)).fetchone()[0],1)
+            self.assertEqual(c.execute('SELECT SUM(il.quantity) FROM invoice_lines il JOIN invoices i ON i.id=il.invoice_id WHERE i.po_id=?',(po,)).fetchone()[0],400)
+        dashboard=self.client.get('/api/dashboard').json()
+        booked=next(p for p in dashboard['pos'] if p['id']==po)
+        self.assertEqual((booked['booked_qty'],booked['unbooked_qty']),(400,400))
+
     def test_received_report_dates_and_charts(self):
         import io
         from openpyxl import load_workbook

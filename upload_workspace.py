@@ -92,7 +92,7 @@ def review_detail(review_id:int,request:Request):
     access(request)
     with db() as c:
         r=get_review(c,review_id,request.state.user)
-        return {**{k:r[k] for k in ('id','filename','kind','po_id','extracted','state','result')}, 'candidates':[dict(x) for x in c.execute('SELECT id,number,region FROM pos WHERE id=?',(r['po_id'],))] if r['po_id'] else []}
+        return {**{k:r[k] for k in ('id','filename','kind','po_id','extracted','state','result')}, 'comparison':__import__('full_invoice').compare_full_invoice(r['extracted']) if r['kind']=='Full invoice' else None, 'candidates':[dict(x) for x in c.execute('SELECT id,number,region FROM pos WHERE id=?',(r['po_id'],))] if r['po_id'] else []}
 
 
 @app.get('/api/uploads/{review_id}/source')

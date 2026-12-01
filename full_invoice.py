@@ -13,7 +13,7 @@ def norm_date(value):
 def compare_full_invoice(text):
     pages=text.split('\f')
     asn_pages=[p for p in pages if 'BATCH NUMBER' in p.upper() and 'MANUFACTURING DATE' in p.upper()]
-    invoice_pages=[p for p in pages if 'Tax Invoice' in p or 'MFG Date:' in p or ('Manufacture' in p and 'Batch No' in p)]
+    invoice_pages=[p for p in pages if ('TAX INVOICE' in p.upper() or 'MFG DATE:' in p.upper() or ('MANUFACTURE' in p.upper() and 'BATCH NO' in p.upper()) or re.search(r'\b(?:INV/\d{4}/\d+|[MT]-INV-\d{4}-\d+)\b',p,re.I)) and not ('BATCH NUMBER' in p.upper() and 'MANUFACTURING DATE' in p.upper())]
     asn=read_asn('\n'.join(asn_pages)) if asn_pages else {'po':'','lines':[],'asn':''}
     all_pos=set(PO_RE.findall(text))
     # VAT and supplier identifiers can resemble PO numbers; rely on labeled ASN/PO fields.
@@ -36,6 +36,13 @@ def compare_full_invoice(text):
             qty_match=re.search(r'\b([\d,]+)(?:\.00)?\s*/\s*EA\b',page)
             invoice_lots.append({'item':item_match[0].upper() if item_match else '', 'batch':m[1],'manufactured':norm_date(m[2]),'expires':norm_date(m[3]),'quantity':int(qty_match[1].replace(',','')) if qty_match else None})
     invoice_lots=[x for x in invoice_lots if x['quantity'] is not None or not any(y['batch']==x['batch'] and y['quantity'] is not None for y in invoice_lots)]
+    # Odoo invoices often put the lot number in a separate description line. Record
+    # its presence on an invoice page even when OCR cannot read its dates or quantity.
+    invoice_text='\n'.join(invoice_pages)
+    for lot in asn_lots:
+        batch=lot['batch']
+        if not any(x['batch']==batch for x in invoice_lots) and re.search(r'(?<![A-Z0-9])'+re.escape(batch)+r'(?![A-Z0-9])',invoice_text,re.I):
+            invoice_lots.append({'item':None,'batch':batch,'manufactured':None,'expires':None,'quantity':None})
     issues=[]
     if not asn_lots:issues.append('ASN batch lines could not be read')
     if not invoice_lots:issues.append('Sial invoice batch lines could not be read')
@@ -46,7 +53,8 @@ def compare_full_invoice(text):
         if len(matches)!=1:issues.append(f"Could not verify batch {lot['batch']} on the Sial invoice from this PDF. Check the invoice page manually.");continue
         other=matches[0]
         for key in ('item','quantity','manufactured','expires'):
-            if lot[key]!=other[key]:issues.append(f"Batch {lot['batch']}: {key} differs (ASN {lot[key]}, invoice {other[key]})")
+            if other[key] is None:issues.append(f"Batch {lot['batch']} appears on the Sial invoice, but its {key} could not be read. Check the invoice page.")
+            elif lot[key]!=other[key]:issues.append(f"Batch {lot['batch']}: {key} differs (ASN {lot[key]}, invoice {other[key]})")
     for lot in invoice_lots:
         if not any(x['batch']==lot['batch'] for x in asn_lots):issues.append(f"Invoice batch {lot['batch']} is missing from ASN")
     # ASN 'Booked QTY' may be a pre-shipment PO balance; batch rows describe this shipment.

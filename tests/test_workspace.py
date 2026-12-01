@@ -84,3 +84,13 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual(removed.status_code,200,removed.text)
         self.assertFalse(any(r['id']==upload for r in self.client.get('/api/uploads').json()))
         self.assertFalse(any(d['filename']=='remove.pdf' for d in self.client.get(f'/api/pos/{self.po}/documents').json()))
+
+    def test_deleted_upload_can_be_uploaded_again(self):
+        with patch('upload_workspace.extract_text',return_value='PO 4600888001'):
+            first=self.client.post('/api/uploads/preview',files={'file':('again.pdf',b'%PDF-again-workspace')})
+            self.assertEqual(first.status_code,200,first.text)
+            self.assertEqual(self.client.delete(f"/api/uploads/{first.json()['id']}").status_code,200)
+            second=self.client.post('/api/uploads/preview',files={'file':('again.pdf',b'%PDF-again-workspace')})
+        self.assertEqual(second.status_code,200,second.text)
+        self.assertEqual(second.json()['state'],'review')
+        self.assertEqual(second.json()['id'],first.json()['id'])

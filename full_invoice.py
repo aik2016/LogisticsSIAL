@@ -43,7 +43,7 @@ def compare_full_invoice(text):
     if invoice_pos and po not in invoice_pos:issues.append('ASN and invoice PO numbers differ')
     for lot in asn_lots:
         matches=[x for x in invoice_lots if x['batch']==lot['batch']]
-        if len(matches)!=1:issues.append(f"Batch {lot['batch']} is missing or repeated on Sial invoice");continue
+        if len(matches)!=1:issues.append(f"Could not verify batch {lot['batch']} on the Sial invoice from this PDF. Check the invoice page manually.");continue
         other=matches[0]
         for key in ('item','quantity','manufactured','expires'):
             if lot[key]!=other[key]:issues.append(f"Batch {lot['batch']}: {key} differs (ASN {lot[key]}, invoice {other[key]})")

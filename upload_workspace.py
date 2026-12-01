@@ -81,6 +81,9 @@ async def preview_upload(request:Request,file:UploadFile=File(...)):
         candidates=[dict(x) for x in c.execute('SELECT id,number,region FROM pos WHERE id IN ('+','.join('?' for _ in po_ids)+') LIMIT 12',tuple(po_ids))] if po_ids else []
         c.execute('INSERT OR IGNORE INTO upload_reviews(actor_id,filename,sha256,content,extracted,kind,po_id) VALUES(?,?,?,?,?,?,?)',(request.state.user['id'],filename,digest,content,text,kind,po_id))
         row=c.execute('SELECT * FROM upload_reviews WHERE actor_id=? AND sha256=?',(request.state.user['id'],digest)).fetchone()
+        if row['deleted_at']:
+            c.execute("UPDATE upload_reviews SET deleted_at=NULL,state='review',result='',filename=?,content=?,extracted=?,kind=?,po_id=? WHERE id=?",(filename,content,text,kind,po_id,row['id']))
+            row=c.execute('SELECT * FROM upload_reviews WHERE id=?',(row['id'],)).fetchone()
         return {'id':row['id'],'filename':filename,'kind':row['kind'],'po_id':row['po_id'],'text':row['extracted'],'state':row['state'],'workbook':workbook,'comparison':__import__('full_invoice').compare_full_invoice(text) if kind=='Full invoice' else None,'candidates':candidates,'references':sorted(refs) if not matches else sorted(matches)}
 
 

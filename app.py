@@ -257,7 +257,7 @@ class Task(BaseModel):
     details: str = ''
 
 
-RELEASE='20261201-review-delete.1'
+RELEASE='20261201-upload-reopen.1'
 
 @app.get('/release')
 def release():

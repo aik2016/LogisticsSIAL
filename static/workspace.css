@@ -3,3 +3,5 @@
 :root[data-theme=dark] label,:root[data-theme=dark] .form label{color:var(--ink)}:root[data-theme=dark] input::placeholder{color:#aab8cc}:root{--muted:var(--sub)}
 
 .full-invoice-check{padding:14px;border:1px solid #d9a944;border-radius:12px;background:#fff8df;color:#382d14}.full-invoice-check li{margin:6px 0}.full-invoice-check p{margin:8px 0}
+
+.shipment-totals{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:12px 0}.shipment-totals span{display:grid;gap:3px;border:1px solid #e9cf86;border-radius:10px;background:#fffdf4;padding:10px;font-size:12px}.shipment-totals strong{font-size:16px;font-variant-numeric:tabular-nums}.upload-row-actions{display:flex;align-items:center;gap:12px;white-space:nowrap}.upload-row-actions .upload-delete{margin-inline-start:12px;border-color:#e5a5a5;background:#fff7f6;color:#a53a3a}.upload-row-actions .upload-delete:hover{background:#ffe9e6}@media(max-width:650px){.shipment-totals{grid-template-columns:1fr}.upload-row-actions{flex-wrap:wrap;gap:7px}.upload-row-actions .upload-delete{margin-inline-start:0}}

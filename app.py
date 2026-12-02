@@ -257,7 +257,7 @@ class Task(BaseModel):
     details: str = ''
 
 
-RELEASE='20261202-schedule-focus.1'
+RELEASE='20261202-report-blue.1'
 
 @app.get('/release')
 def release():

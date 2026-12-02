@@ -1,6 +1,7 @@
 'use strict';
 let scheduleRows=null;
 const scheduleFilters={region:'',item:'',kind:'pending',from:'',to:''};
+let schedulePreviewVisible=false;
 const scheduleRegionNames={East:'Eastern',West:'Western',South:'Southern',North:'Northern',Madinah:'Madinah',Qassim:'Qassim',Riyadh:'Riyadh'};
 
 async function loadScheduleRows(){
@@ -11,11 +12,32 @@ function scheduleImageBuilder(){
   if(!scheduleRows){loadScheduleRows();return '<section class="schedule-builder card"><h2>Shareable schedule images</h2><p class="hint">Loading current PO and booking quantities…</p></section>'}
   const regions=[...new Set(scheduleRows.map(r=>r.region))].sort(),items=[...new Set(scheduleRows.map(r=>r.item))].sort();
   const options=(values,selected)=>values.map(([value,label])=>`<option value="${esc(value)}" ${value===selected?'selected':''}>${esc(label)}</option>`).join('');
-  return `<section class="schedule-builder card"><div class="schedule-heading"><div><span class="schedule-eyebrow">OPERATIONS REPORT STUDIO</span><h2>Shareable schedule images</h2><p>Build a regional table from live PO balances and planned ASN deliveries.</p></div><span class="schedule-live">● Live quantities</span></div><div class="schedule-controls"><label>Show<select id="schedule-kind" onchange="updateScheduleImages()">${options([['pending','Pending to book'],['booked','Booked for delivery'],['overdue','Overdue pending']],scheduleFilters.kind)}</select></label><label>Region<select id="schedule-region" onchange="updateScheduleImages()">${options([['','All regions'],...regions.map(r=>[r,scheduleRegionNames[r]||r])],scheduleFilters.region)}</select></label><label>Item<select id="schedule-item" onchange="updateScheduleImages()">${options([['','All items'],...items.map(r=>[r,r])],scheduleFilters.item)}</select></label><label>From<input id="schedule-from" type="date" value="${esc(scheduleFilters.from)}" onchange="updateScheduleImages()"></label><label>To<input id="schedule-to" type="date" value="${esc(scheduleFilters.to)}" onchange="updateScheduleImages()"></label></div><div class="schedule-note" id="schedule-note"></div><div id="schedule-previews"></div></section>`;
+  return `<section class="schedule-builder card"><div class="schedule-heading"><div><span class="schedule-eyebrow">OPERATIONS REPORT STUDIO</span><h2>Shareable schedule images</h2><p>Choose your criteria, then generate one image ready to share.</p></div><span class="schedule-live">● Live quantities</span></div><div class="schedule-controls"><label>Show<select id="schedule-kind" onchange="updateScheduleImages()">${options([['pending','Pending to book'],['booked','Booked for delivery'],['overdue','Overdue pending']],scheduleFilters.kind)}</select></label><label>Region<select id="schedule-region" onchange="updateScheduleImages()">${options([['','Choose a region'],...regions.map(r=>[r,scheduleRegionNames[r]||r])],scheduleFilters.region)}</select></label><label>Item<select id="schedule-item" onchange="updateScheduleImages()">${options([['','All items'],...items.map(r=>[r,r])],scheduleFilters.item)}</select></label><label>From<input id="schedule-from" type="date" value="${esc(scheduleFilters.from)}" onchange="updateScheduleImages()"></label><label>To<input id="schedule-to" type="date" value="${esc(scheduleFilters.to)}" onchange="updateScheduleImages()"></label></div><div class="schedule-actions"><button class="primary" id="schedule-generate" type="button" onclick="generateScheduleImage()">Generate image</button><span class="schedule-note" id="schedule-note"></span></div><div id="schedule-previews"></div></section>`;
 }
 function updateScheduleImages(){
   for(const [key,id] of [['kind','schedule-kind'],['region','schedule-region'],['item','schedule-item'],['from','schedule-from'],['to','schedule-to']])scheduleFilters[key]=document.getElementById(id)?.value||'';
+  if(document.activeElement?.id==='schedule-region')scheduleFilters.item='';
+  schedulePreviewVisible=false;
+  narrowScheduleChoices();
   paintScheduleImages();
+}
+function narrowScheduleChoices(){
+  const eligible=(scheduleRows||[]).filter(r=>{
+    const date=String(r.date||'');
+    return (scheduleFilters.kind==='overdue'?r.kind==='pending'&&date&&date<new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Riyadh'}):r.kind===scheduleFilters.kind)
+      &&(!scheduleFilters.from||date>=scheduleFilters.from)&&(!scheduleFilters.to||date<=scheduleFilters.to);
+  });
+  const regionSelect=document.getElementById('schedule-region'),itemSelect=document.getElementById('schedule-item');
+  if(!regionSelect||!itemSelect)return;
+  const regions=[...new Set(eligible.filter(r=>!scheduleFilters.item||r.item===scheduleFilters.item).map(r=>r.region))].sort();
+  const items=[...new Set(eligible.filter(r=>!scheduleFilters.region||r.region===scheduleFilters.region).map(r=>r.item))].sort();
+  const fill=(select,values,selected,placeholder)=>{select.replaceChildren(new Option(placeholder,''),...values.map(value=>new Option(select===regionSelect?scheduleRegionNames[value]||value:value,value)));select.value=values.includes(selected)?selected:'';return select.value};
+  scheduleFilters.region=fill(regionSelect,regions,scheduleFilters.region,'Choose a region');
+  scheduleFilters.item=fill(itemSelect,items,scheduleFilters.item,'All items');
+}
+function generateScheduleImage(){
+  if(!scheduleFilters.region){toast('Choose one region to generate its image');return}
+  schedulePreviewVisible=true;paintScheduleImages();
 }
 function selectedScheduleRows(){
   const today=new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Riyadh'});
@@ -44,8 +66,11 @@ function scheduleDate(date){if(date==='No date')return date;const d=new Date(`${
 function paintScheduleImages(){
   const target=document.getElementById('schedule-previews');if(!target)return;
   const groups=scheduleGroups(),count=selectedScheduleRows().length;
-  document.getElementById('schedule-note').textContent=`${count.toLocaleString()} source lines · ${groups.length} regional image${groups.length===1?'':'s'} · Boxes and pallets are rounded up from item pack sizes.`;
-  target.innerHTML=groups.length?groups.map((group,index)=>`<div class="schedule-preview-wrap"><div class="schedule-preview-top"><strong>${esc(scheduleRegionNames[group.region]||group.region)}</strong><button class="primary" onclick="downloadScheduleImage(${index})">Download PNG</button></div><div class="schedule-preview"><div class="schedule-preview-title"><strong>${esc((scheduleRegionNames[group.region]||group.region).toUpperCase())}</strong><span>${esc(scheduleFilters.kind==='booked'?'BOOKED FOR DELIVERY':scheduleFilters.kind==='overdue'?'OVERDUE PENDING':'PENDING TO BOOK')}</span></div>${group.dates.map(date=>`<div class="schedule-date">${esc(scheduleDate(date.date))}</div><table><thead><tr><th>ITEM</th><th>QTY (PCS)</th><th>BOXES</th><th>PALLETS</th></tr></thead><tbody>${date.items.map(item=>`<tr><td>${esc(item.item)}</td><td>${fmt(item.quantity)}</td><td>${fmt(item.boxes)}</td><td>${item.pallets===null?'—':fmt(item.pallets)}</td></tr>`).join('')}</tbody></table>`).join('')}<div class="schedule-preview-foot">SIAL LOGISTICS · ${esc(group.region)} · ${esc(scheduleFilters.kind==='booked'?'Planned ASN dates where available':'Current PO due dates')}</div></div></div>`).join(''):'<div class="schedule-empty">No matching quantities. Adjust the dates, region, item, or report type.</div>';
+  const note=document.getElementById('schedule-note');
+  note.textContent=scheduleFilters.region?`${count.toLocaleString()} matching PO line${count===1?'':'s'}`:'Choose a region to make one image';
+  document.getElementById('schedule-generate').disabled=!scheduleFilters.region||!count;
+  if(!schedulePreviewVisible){target.innerHTML='';return}
+  target.innerHTML=groups.length?groups.slice(0,1).map((group,index)=>`<div class="schedule-preview-wrap"><div class="schedule-preview-top"><strong>${esc(scheduleRegionNames[group.region]||group.region)}</strong><button class="primary" onclick="downloadScheduleImage(${index})">Download PNG</button></div><div class="schedule-preview"><div class="schedule-preview-title"><strong>${esc((scheduleRegionNames[group.region]||group.region).toUpperCase())}</strong><span>${esc(scheduleFilters.kind==='booked'?'BOOKED FOR DELIVERY':scheduleFilters.kind==='overdue'?'OVERDUE PENDING':'PENDING TO BOOK')}</span></div>${group.dates.map(date=>`<div class="schedule-date">${esc(scheduleDate(date.date))}</div><table><thead><tr><th>ITEM</th><th>QTY (PCS)</th><th>BOXES</th><th>PALLETS</th></tr></thead><tbody>${date.items.map(item=>`<tr><td>${esc(item.item)}</td><td>${fmt(item.quantity)}</td><td>${fmt(item.boxes)}</td><td>${item.pallets===null?'—':fmt(item.pallets)}</td></tr>`).join('')}</tbody></table>`).join('')}<div class="schedule-preview-foot">SIAL LOGISTICS · ${esc(group.region)} · ${esc(scheduleFilters.kind==='booked'?'Planned ASN dates where available':'Current PO due dates')}</div></div></div>`).join(''):'<div class="schedule-empty">No matching quantities. Adjust the dates, region, item, or report type.</div>';
 }
 function downloadScheduleImage(index){
   const group=scheduleGroups()[index];if(!group)return;

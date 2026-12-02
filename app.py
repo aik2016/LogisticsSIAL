@@ -257,7 +257,7 @@ class Task(BaseModel):
     details: str = ''
 
 
-RELEASE='20261202-delivery-flow.1'
+RELEASE='20261202-schedule-images.1'
 
 @app.get('/release')
 def release():
@@ -683,3 +683,4 @@ import intake
 import enhancements
 
 import upload_workspace
+import report_images

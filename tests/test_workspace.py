@@ -157,6 +157,23 @@ Lot number: 122604099E
         self.assertEqual(stock_row['booked'],before_stock['booked']-100)
         self.assertEqual(stock_row['free'],before_stock['free'])
 
+    def test_schedule_images_follow_booking_and_delivery(self):
+        with db() as c:
+            po=c.execute("INSERT INTO pos(number,kind,region,added_from_pdf) VALUES('4600999010','tender','East',1)").lastrowid
+            c.execute("INSERT OR IGNORE INTO items(code,pcs_per_box,boxes_per_pallet) VALUES('SCHEDULE-ITEM',10,5)")
+            line=c.execute("INSERT INTO po_lines(po_id,line_no,item_code,quantity,due_date) VALUES(?,'10','SCHEDULE-ITEM',150,'2027-02-14')",(po,)).lastrowid
+            batch=c.execute("INSERT INTO batches(item_code,batch_no,quantity) VALUES('SCHEDULE-ITEM','SCH-001',150)").lastrowid
+        booked=self.client.post('/api/invoices',json={'number':'T990010','po_id':po,'asn_date':'2027-02-10','lines':[{'po_line_id':line,'batch_id':batch,'quantity':100}]})
+        self.assertEqual(booked.status_code,200,booked.text)
+        report=self.client.get('/api/reports/schedule-images').json()['rows']
+        selected=[r for r in report if r['po_number']=='4600999010']
+        self.assertEqual({(r['kind'],r['quantity'],r['date']) for r in selected},{('pending',50,'2027-02-14'),('booked',100,'2027-02-10')})
+        delivered=self.client.patch(f"/api/invoices/{booked.json()['id']}/status",json={'status':'delivered','confirmed':True})
+        self.assertEqual(delivered.status_code,200,delivered.text)
+        report=self.client.get('/api/reports/schedule-images').json()['rows']
+        selected=[r for r in report if r['po_number']=='4600999010']
+        self.assertEqual([(r['kind'],r['quantity']) for r in selected],[('pending',50)])
+
     def test_rejected_delivery_releases_booking_and_requests_form(self):
         from datetime import timedelta
         from app import business_today

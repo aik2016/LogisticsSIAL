@@ -1029,6 +1029,7 @@ class ASNAssignmentBatch(BaseModel):
     po_ids:list[int]
     assigned_to:str
     due_date:date|None=None
+    line_quantities:dict[int,int]|None=None
 
 
 @app.post('/api/asn-assignments')
@@ -1039,6 +1040,7 @@ def assign_asn_batch(v:ASNAssignmentBatch,request:Request):
         return create_assignments(c,v,request)
 
 def create_assignments(c,v,request):
+    c.execute('CREATE TABLE IF NOT EXISTS assignment_lines(task_id INTEGER NOT NULL,po_line_id INTEGER NOT NULL,quantity INTEGER NOT NULL CHECK(quantity>0),PRIMARY KEY(task_id,po_line_id))')
     ids=list(dict.fromkeys(v.po_ids))
     if not ids or len(ids)>100:fail('Select 1 to 100 pending POs')
     target=c.execute('SELECT id,username FROM users WHERE username=? AND active=1 AND role!=?',(v.assigned_to.strip(),'warehouse')).fetchone()
@@ -1058,11 +1060,17 @@ def create_assignments(c,v,request):
           COALESCE((SELECT SUM(il.quantity) FROM invoice_lines il JOIN invoices i ON i.id=il.invoice_id
           WHERE il.po_line_id=l.id AND i.status IN ('delivered','gr_issued','uploaded','paid')),0) delivered_qty
           FROM po_lines l WHERE l.po_id=?''',(po_id,))
-        if not lines or not sum(outstanding_by_line(c,lines).values()):fail(f"{po['number']} has no outstanding item quantity")
-        selected.append((po,lines))
+        available=outstanding_by_line(c,lines)
+        selected_lines=[]
+        for line in lines:
+            qty=v.line_quantities.get(line['id'],0) if v.line_quantities is not None else available.get(line['id'],0)
+            if qty<0 or qty>available.get(line['id'],0):fail(f"{po['number']} line {line['id']}: quantity exceeds available balance",409)
+            if qty:selected_lines.append((line['id'],qty))
+        if not selected_lines:fail(f"{po['number']} has no selected outstanding quantity")
+        selected.append((po,lines,selected_lines))
     selected.sort(key=lambda pair:(min(x['due_date'] for x in pair[1]),pair[0]['number']))
     output=[]
-    for po,lines in selected:
+    for po,lines,selected_lines in selected:
         assigned=c.execute('SELECT number FROM po_invoice_numbers WHERE po_id=?',(po['id'],)).fetchone()
         if assigned:number=assigned['number']
         else:
@@ -1081,6 +1089,7 @@ def create_assignments(c,v,request):
         details=f"PO {po['number']} · {po['region'] or 'Unassigned'} · Invoice {number} · {po['address'] or 'No address'}"
         task_id=c.execute('''INSERT INTO tasks(title,assigned_to,po_id,due_date,status,details,created_by,task_type,invoice_number)
           VALUES(?,?,?,?,'open',?,?, 'asn_booking',?)''',('Prepare shipment',target['username'],po['id'],v.due_date.isoformat() if v.due_date else None,details,request.state.user['id'],number)).lastrowid
+        c.executemany('INSERT INTO assignment_lines(task_id,po_line_id,quantity) VALUES(?,?,?)',[(task_id,line_id,qty) for line_id,qty in selected_lines])
         output.append({'po_id':po['id'],'po_number':po['number'],'invoice_number':number,'task_id':task_id})
     c.execute('INSERT INTO audit(user_id,action,target) VALUES(?,?,?)',(request.state.user['id'],'assign_asn_batch',','.join(x['po_number'] for x in output)))
     return {'assignments':output}

@@ -119,7 +119,7 @@ def missing(message):
 
 def outstanding_by_line(c, lines):
     """Allocate report balances to the latest due lines, then account for new deliveries."""
-    snapshots={(r['po_id'],r['item_code']):r['remaining_qty'] for r in rows(c,'SELECT po_id,item_code,remaining_qty FROM po_remaining_snapshot')}
+    snapshots={(r['po_id'],r['item_code']):r['remaining_qty'] for r in rows(c,"SELECT po_id,item_code,remaining_qty FROM po_remaining_snapshot WHERE source_name NOT LIKE 'amended PO %'")}
     regional=rows(c,'''SELECT p.id po_id,r.item_text,r.left_qty,r.planned_qty FROM regional_po_rows r
         JOIN pos p ON p.number=r.po_number WHERE r.source_name=
         (SELECT source_name FROM regional_po_rows ORDER BY id DESC LIMIT 1)''')
@@ -129,13 +129,17 @@ def outstanding_by_line(c, lines):
         for code,count in regional_item_quantities(row['item_text'],quantity):
             key=(row['po_id'],code)
             parsed_regional[key]=parsed_regional.get(key,0)+count
-    for key,count in parsed_regional.items():snapshots.setdefault(key,count)
+    amended={(r['po_id'],r['item_code']) for r in rows(c,"SELECT po_id,item_code FROM po_remaining_snapshot WHERE source_name LIKE 'amended PO %'")}
+    for key,count in parsed_regional.items():
+        if key not in amended:snapshots.setdefault(key,count)
     snapshot_pos={po_id for po_id,_ in snapshots}
     grouped={}
     for line in lines:grouped.setdefault((line['po_id'],line['item_code']),[]).append(line)
     result={}
     for key,group in grouped.items():
-        if key in snapshots:
+        if key in amended:
+            for line in group:result[line['id']]=max(0,line['quantity']-(line.get('delivered_qty') or 0)-(line.get('cancelled_qty') or 0))
+        elif key in snapshots:
             remaining=snapshots[key]
             for line in sorted(group,key=lambda x:(x['due_date'],x['id']),reverse=True):
                 base=min(line['quantity'],remaining)
@@ -257,7 +261,7 @@ class Task(BaseModel):
     details: str = ''
 
 
-RELEASE='20261202-report-blue.1'
+RELEASE='20261204-studio.1'
 
 @app.get('/release')
 def release():
@@ -684,3 +688,5 @@ import enhancements
 
 import upload_workspace
 import report_images
+import assignment_studio
+import po_amendments

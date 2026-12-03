@@ -34,12 +34,13 @@ def booking_details(task_id:int,request:Request):
         booked=rows(c,'SELECT po_line_id,batch_id,quantity FROM invoice_lines WHERE invoice_id=?',(task['shipment_invoice_id'],))
         on_order=rows(c,"""SELECT il.po_line_id,SUM(il.quantity) quantity FROM invoice_lines il
           JOIN invoices i ON i.id=il.invoice_id WHERE i.po_id=? AND i.status IN ('booked','dispatched') GROUP BY il.po_line_id""",(task['po_id'],))
+        allocated={r['po_line_id']:r['quantity'] for r in rows(c,'SELECT po_line_id,quantity FROM assignment_lines WHERE task_id=?',(task_id,))}
     reserved={line['po_line_id']:line['quantity'] for line in on_order}
     own={(row['po_line_id'],row['batch_id']):row['quantity'] for row in booked}
     for row in booked:reserved[row['po_line_id']]=reserved.get(row['po_line_id'],0)-row['quantity']
     data=dashboard_data()
-    lines=[dict(line,available_to_book=max(0,(line['outstanding_qty'] or 0)-reserved.get(line['id'],0)))
-           for line in data['lines'] if line['po_id']==task['po_id']]
+    lines=[dict(line,available_to_book=max(0,min((line['outstanding_qty'] or 0)-reserved.get(line['id'],0),allocated.get(line['id'],0) if allocated else (line['outstanding_qty'] or 0))))
+           for line in data['lines'] if line['po_id']==task['po_id'] and (not allocated or allocated.get(line['id'],0)>0)]
     codes={line['item_code'] for line in lines}
     return {'task':dict(task),'selected':{f'{line}:{batch}':qty for (line,batch),qty in own.items()},'requires_asn':needs_asn(task),'lines':lines,
             'batches':[b for b in data['batches'] if b['item_code'] in codes],'warehouse':warehouse}
@@ -70,6 +71,11 @@ def book_assignment(c,task_id,value,user):
         raise HTTPException(400,'Enter the ASN number and date')
     if not has_asn and not value.shipment_date:
         raise HTTPException(400,'Enter the shipment date')
+    allocated={r['po_line_id']:r['quantity'] for r in rows(c,'SELECT po_line_id,quantity FROM assignment_lines WHERE task_id=?',(task_id,))}
+    requested={}
+    for line in value.lines:requested[line.po_line_id]=requested.get(line.po_line_id,0)+line.quantity
+    if allocated and any(qty>allocated.get(line_id,0) for line_id,qty in requested.items()):
+        raise HTTPException(409,'Booking exceeds this assignment. Ask the admin to adjust its quantities')
     previous=task['shipment_invoice_id']
     if previous:
         changed=c.execute("UPDATE invoices SET status='cancelled' WHERE id=? AND status='booked'",(previous,)).rowcount

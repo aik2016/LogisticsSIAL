@@ -51,6 +51,7 @@ def upload_delivery(c,row):
     elif invoice['status']=='cancelled' or row['delivery_reply'] in ('Rejected','Cancelled'):
         required=['Rejection Form']
     attached={r[0] for r in c.execute('SELECT document_type FROM po_documents WHERE po_id=? AND deleted_at IS NULL',(row['po_id'],))}
+    attached.update(r[0] for r in c.execute("SELECT kind FROM upload_reviews WHERE po_id=? AND state='completed' AND deleted_at IS NULL",(row['po_id'],)))
     return {'invoice_id':invoice['id'],'invoice_status':invoice['status'],'asn_delivery_date':date,
             'delivery_reply':row['delivery_reply'] or '', 'po_status':invoice['po_status'],
             'po_number':invoice['po_number'],'booked_qty':invoice['booked_qty'],

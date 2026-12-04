@@ -50,6 +50,22 @@ class WorkflowTest(unittest.TestCase):
         self.call(f'invoices/{inv}/returns',{'batch_id':b,'quantity':200,'confirmed':True})
         self.assertEqual(self.client.get('/api/dashboard').json()['stock'][0]['physical'],700)
 
+    def test_po_journey_uses_linked_documents_without_equating_delivery_note_to_gr(self):
+        po=self.call('pos',{'number':'3001335983','kind':'marketplace'})['id']
+        self.call(f'pos/{po}/lines',{'line_no':'0010','item_code':'CTND-200','quantity':2200,'due_date':'2027-01-01'})
+        with db() as c:
+            c.execute('INSERT INTO po_documents(po_id,filename,stored_name,document_type) VALUES(?,?,?,?)',(po,'delivery-note.pdf',f'test-delivery-{po}.pdf','Delivery Note'))
+        journey=self.client.get(f'/api/po-workflow/{po}').json()
+        self.assertEqual((journey['ordered'],journey['remaining']),(2200,2200))
+        self.assertTrue(journey['has_delivery_note'])
+        self.assertFalse(journey['has_gr'])
+        self.assertFalse(journey['steps'][2]['done'])
+        with db() as c:
+            c.execute('INSERT INTO po_documents(po_id,filename,stored_name,document_type) VALUES(?,?,?,?)',(po,'goods-receipt.pdf',f'test-gr-{po}.pdf','GR'))
+        journey=self.client.get(f'/api/po-workflow/{po}').json()
+        self.assertTrue(journey['has_gr'])
+        self.assertIsNone(journey['next_document'])
+
     def test_masterlist_continuation_and_sial_value(self):
         master=workbook({'Tender':[['PO Number','Item Code','Qty','Due Date','Delivery Address','Total Value'],['4600999999','RIM-70',200,'01.12.2026','Riyadh',100]],'Marketplace':[['PO Number','Item Code','Qty','Due Date','Delivery Address','Total Value'],['3001999999','RIMZP-45',100,'01.12.2026','Dammam',300],[None,'RIMZP-50',100,'15.12.2026','Dammam',300]]})
         r=self.client.post('/api/import/masterlist/preview',files={'file':('master.xlsx',master)},headers=self.headers)

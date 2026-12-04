@@ -45,6 +45,7 @@ def verify(password, stored):
 
 
 def capability(path,method):
+    if path.startswith('/api/po-workflow/'): return ''
     if path.startswith('/api/uploads'): return ''
     if path.startswith('/api/notifications'): return ''
     if path.startswith('/api/inventory/reservations'): return ''

@@ -261,7 +261,7 @@ class Task(BaseModel):
     details: str = ''
 
 
-RELEASE='20261204-studio.1'
+RELEASE='20261204-connected.1'
 
 @app.get('/release')
 def release():
@@ -690,3 +690,4 @@ import upload_workspace
 import report_images
 import assignment_studio
 import po_amendments
+import po_workflow

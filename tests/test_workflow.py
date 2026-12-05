@@ -71,9 +71,26 @@ class WorkflowTest(unittest.TestCase):
 
     def test_admin_can_set_tender_stages_without_changing_marketplace_stages(self):
         before=self.client.get('/api/workflow-stages/marketplace').json()['stages']
-        changed=self.client.put('/api/workflow-stages/tender',json={'stages':['PO','ASN','Dispatched','Delivery','GR']},headers=self.headers)
+        stages=[{'key':'PO','label':'Purchase order'},{'key':'ASN','label':'ASN ready'},
+                {'key':'custom-quality','label':'Quality check'},{'key':'GR','label':'Goods receipt'}]
+        changed=self.client.put('/api/workflow-stages/tender',json={'stages':stages},headers=self.headers)
         self.assertEqual(changed.status_code,200,changed.text)
+        self.assertEqual(self.client.get('/api/workflow-stages/tender').json()['stages'],stages)
         self.assertEqual(self.client.get('/api/workflow-stages/marketplace').json()['stages'],before)
+        po=self.call('pos',{'number':'4600111222','kind':'tender'})['id']
+        self.assertFalse(next(s for s in self.client.get(f'/api/po-workflow/{po}').json()['steps'] if s['key']=='custom-quality')['done'])
+        marked=self.client.put(f'/api/po-workflow/{po}/stages/custom-quality',json={'done':True},headers=self.headers)
+        self.assertEqual(marked.status_code,200,marked.text)
+        self.assertTrue(next(s for s in self.client.get(f'/api/po-workflow/{po}').json()['steps'] if s['key']=='custom-quality')['done'])
+
+    def test_nupco_change_table_identifies_deleted_line(self):
+        from pdf_extract import amendment_changes
+        first='''Following changes are done in PO:
+                      New Line                        Price                         Material Code       Delivery Date.   Delivery Address
+      Item#                        Line Deleted                    Qty Changed
+      00010                             Yes
+'''
+        self.assertEqual(amendment_changes(first),[{'line_no':'0010','change':'Line Deleted'}])
 
     def test_masterlist_continuation_and_sial_value(self):
         master=workbook({'Tender':[['PO Number','Item Code','Qty','Due Date','Delivery Address','Total Value'],['4600999999','RIM-70',200,'01.12.2026','Riyadh',100]],'Marketplace':[['PO Number','Item Code','Qty','Due Date','Delivery Address','Total Value'],['3001999999','RIMZP-45',100,'01.12.2026','Dammam',300],[None,'RIMZP-50',100,'15.12.2026','Dammam',300]]})

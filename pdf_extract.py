@@ -10,6 +10,30 @@ PO=re.compile(r'\b(?:300\d{7}|4300\d{6}|4600\d{6})\b')
 SCHEDULE=re.compile(r'Qty:\s*([\d,]+(?:\.\d+)?)\s+Date:\s*(\d{2}/\d{2}/\d{4})')
 
 
+def amendment_changes(first_page):
+    """Read NUPCO's first-page change matrix; its deleted lines can still appear later in the PDF."""
+    lines=first_page.splitlines()
+    header=next((i for i,line in enumerate(lines) if 'Item#' in line and 'Line Deleted' in line),None)
+    if header is None:return []
+    heading=' '.join(lines[max(0,header-1):header+2])
+    columns=[]
+    for label in ('New Line','Line Deleted','Price Changed','Qty Changed','Material Code Changed','Delivery Date. Changed','Delivery Address Changed','Tax Code Changed'):
+        parts=label.split(' Changed');name=parts[0]
+        for row in lines[max(0,header-1):header+2]:
+            match=re.search(re.escape(name),row,re.I)
+            if match:columns.append((match.start()+len(name)/2,label.replace('Delivery Date.','Delivery Date')));break
+    changes=[]
+    for row in lines[header+1:header+25]:
+        match=re.match(r'^\s*(\d{4,5})\b',row)
+        if not match:continue
+        line_no=match.group(1)[-4:]
+        for yes in re.finditer(r'\bYes\b',row,re.I):
+            if columns:
+                kind=min(columns,key=lambda col:abs(col[0]-(yes.start()+1.5)))[1]
+                changes.append({'line_no':line_no,'change':kind})
+    return changes
+
+
 def near(lines,key,pattern,window=4):
     for n,line in enumerate(lines):
         if key in line:
@@ -94,7 +118,7 @@ def extract(content):
         if line.strip().startswith('Plant:'):
             match=re.search(r'[\u0600-\u06ff].*',line)
             if match:arabic_address=match.group(0).strip();break
-    return {'po_number':po_match.group(0) if po_match else None,'customer_po':customer_po if po_match and po_match.group(0).startswith('300') else '', 'customer':customer,'value':value,'created_at':created_at,'address_ar':arabic_address,'items':items,
+    return {'po_number':po_match.group(0) if po_match else None,'customer_po':customer_po if po_match and po_match.group(0).startswith('300') else '', 'customer':customer,'value':value,'created_at':created_at,'address_ar':arabic_address,'items':items,'amendment_changes':amendment_changes(first_page),
             'warnings':(["PO number not found"] if not po_match else [])+(["No item lines found"] if not items else [])+
                        [f"Item on page {i['page']}: due date not found" for i in items if not i['schedules']]+
                        [f"Item on page {i['page']}: schedule total differs from required quantity" for i in items if i['quantity'] is not None and i['schedules'] and sum(x['quantity'] for x in i['schedules'])!=i['quantity']]}

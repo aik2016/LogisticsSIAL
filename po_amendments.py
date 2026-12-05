@@ -65,12 +65,14 @@ def proposal(c, content):
     po=c.execute('SELECT id FROM pos WHERE number=?',(result['po_number'],)).fetchone()
     if not po:fail('This PO is not in Sial yet. Use the new PO upload.',404)
     prior=snapshot(c,po['id']);lines=normalized(result)
+    deleted={flag['line_no'] for flag in result['amendment_changes'] if flag['change']=='Line Deleted'}
+    lines=[line for line in lines if line['line_no'][-4:] not in deleted]
     address=next((x['address'] for x in lines if x['address']),prior['po']['address'])
     region=region_from_address(address) or prior['po']['region']
     updated={'po':{'number':result['po_number'],'value':result['value'] if result['value'] is not None else prior['po']['value'],
                    'address':address,'region':region,'customer':result['customer'] or prior['po']['customer']},'lines':lines}
     changes=compare(prior,updated)
-    return prior,updated,changes
+    return prior,updated,changes,result['amendment_changes']
 
 
 @app.post('/api/po-amendments/preview')
@@ -79,9 +81,9 @@ async def amendment_preview(request:Request,file:UploadFile=File(...)):
     content=await file.read()
     if not (file.filename or '').lower().endswith('.pdf') or not content.startswith(b'%PDF-') or len(content)>15_000_000:
         fail('Choose a readable PDF under 15 MB')
-    with db() as c: prior,current,changes=proposal(c,content)
+    with db() as c: prior,current,changes,announced=proposal(c,content)
     return {'fingerprint':hashlib.sha256(content).hexdigest(),'po_id':prior['po']['id'],
-            'po_number':current['po']['number'],'changes':changes,'current':current,
+            'po_number':current['po']['number'],'changes':changes,'announced_changes':announced,'current':current,
             'previous':{'po':{k:prior['po'].get(k) for k in ('number','value','address','region')},'lines':prior['lines']}}
 
 
@@ -93,7 +95,7 @@ async def amendment_apply(request:Request,file:UploadFile=File(...),fingerprint:
     if hashlib.sha256(content).hexdigest()!=fingerprint:fail('PDF changed since preview',409)
     with db() as c:
         c.execute('BEGIN IMMEDIATE')
-        prior,current,changes=proposal(c,content)
+        prior,current,changes,announced=proposal(c,content)
         po_id=prior['po']['id'];old={x['line_no']:x for x in prior['lines']}
         new={x['line_no']:x for x in current['lines']}
         for line_no,old_line in old.items():

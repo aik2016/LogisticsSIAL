@@ -11,11 +11,15 @@ DEFAULT_STAGES={'tender':['PO','ASN','Dispatched','Delivery','GR'],
 with db() as c:
     c.execute('''CREATE TABLE IF NOT EXISTS po_workflow_stages
       (kind TEXT PRIMARY KEY, stages_json TEXT NOT NULL, updated_by INTEGER, updated_at TEXT DEFAULT CURRENT_TIMESTAMP)''')
+    c.execute('''CREATE TABLE IF NOT EXISTS po_workflow_checks
+      (po_id INTEGER NOT NULL REFERENCES pos(id), stage_key TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0,
+       updated_by INTEGER, updated_at TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(po_id,stage_key))''')
 
 
 def stage_config(c,kind):
     row=c.execute('SELECT stages_json FROM po_workflow_stages WHERE kind=?',(kind,)).fetchone()
-    return json.loads(row['stages_json']) if row else DEFAULT_STAGES.get(kind,DEFAULT_STAGES['tender'])
+    values=json.loads(row['stages_json']) if row else DEFAULT_STAGES.get(kind,DEFAULT_STAGES['tender'])
+    return [{'key':value,'label':STAGE_NAMES[value]} if isinstance(value,str) else value for value in values]
 
 
 def workflow(c, po_id):
@@ -47,8 +51,10 @@ def workflow(c, po_id):
       'Partial RCV':(has_note or has_rcv,'Stamped delivery note attached' if has_note else 'Awaiting receiving evidence'),
       'GR':('GR' in types,'GR attached' if 'GR' in types else 'Awaiting GR'),
       'RCV':('RCV' in types,'RCV attached' if 'RCV' in types else 'Awaiting RCV')}
-    steps=[{'key':key,'name':STAGE_NAMES[key],'done':progress[key][0],'detail':progress[key][1]}
-           for key in stage_config(c,po['kind'])]
+    manual={r['stage_key']:bool(r['done']) for r in c.execute('SELECT stage_key,done FROM po_workflow_checks WHERE po_id=?',(po_id,))}
+    steps=[{'key':stage['key'],'name':stage['label'],'done':progress.get(stage['key'],(manual.get(stage['key'],False),''))[0],
+            'detail':progress.get(stage['key'],(False,'Completed manually' if manual.get(stage['key']) else 'Awaiting update'))[1],
+            'manual':stage['key'] not in progress} for stage in stage_config(c,po['kind'])]
     if 'GR' in types:label='GR attached'
     elif delivered_evidence:label='Partially delivered' if delivered and ordered and delivered<ordered else 'Delivered'
     elif po['kind']=='marketplace' and has_note:label='Partial RCV documented'
@@ -63,7 +69,11 @@ def workflow(c, po_id):
 
 
 class StageUpdate(BaseModel):
-    stages:list[str]
+    stages:list[dict[str,str]]
+
+
+class StageCheck(BaseModel):
+    done:bool
 
 
 @app.get('/api/workflow-stages/{kind}')
@@ -76,13 +86,30 @@ def get_workflow_stages(kind:str,request:Request):
 def update_workflow_stages(kind:str,value:StageUpdate,request:Request):
     if not request.state.user['is_admin']:raise HTTPException(403,'Admin only')
     if kind not in DEFAULT_STAGES:raise HTTPException(404,'Unknown PO type')
-    if not value.stages or value.stages[0]!='PO' or len(value.stages)!=len(set(value.stages)) or any(s not in STAGE_NAMES for s in value.stages):
-        raise HTTPException(400,'Choose unique stages beginning with PO')
+    keys=[s.get('key','') for s in value.stages]
+    if not keys or keys[0]!='PO' or len(keys)>12 or len(keys)!=len(set(keys)) or any(
+        not s.get('label','').strip() or len(s['label'])>40 or not (key in STAGE_NAMES or key.startswith('custom-') and len(key)<60)
+        for key,s in zip(keys,value.stages)):
+        raise HTTPException(400,'Choose up to 12 unique, named stages beginning with PO')
     with db() as c:
         c.execute('''INSERT INTO po_workflow_stages(kind,stages_json,updated_by) VALUES(?,?,?)
           ON CONFLICT(kind) DO UPDATE SET stages_json=excluded.stages_json,updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP''',
           (kind,json.dumps(value.stages),request.state.user['id']))
     return {'kind':kind,'stages':value.stages}
+
+
+@app.put('/api/po-workflow/{po_id}/stages/{key}')
+def set_custom_stage(po_id:int,key:str,value:StageCheck,request:Request):
+    if not request.state.user['is_admin']:raise HTTPException(403,'Admin only')
+    with db() as c:
+        po=c.execute('SELECT kind FROM pos WHERE id=?',(po_id,)).fetchone()
+        if not po:raise HTTPException(404,'PO not found')
+        if key in STAGE_NAMES or key not in [s['key'] for s in stage_config(c,po['kind'])]:
+            raise HTTPException(422,'Choose a custom stage on this PO')
+        c.execute('''INSERT INTO po_workflow_checks(po_id,stage_key,done,updated_by) VALUES(?,?,?,?)
+          ON CONFLICT(po_id,stage_key) DO UPDATE SET done=excluded.done,updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP''',
+          (po_id,key,int(value.done),request.state.user['id']))
+    return {'key':key,'done':value.done}
 
 
 @app.get('/api/po-workflow/{po_id}')

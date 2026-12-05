@@ -59,12 +59,21 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual((journey['ordered'],journey['remaining']),(2200,2200))
         self.assertTrue(journey['has_delivery_note'])
         self.assertFalse(journey['has_gr'])
+        self.assertTrue(journey['has_rcv'])
+        self.assertTrue(journey['partial_receipt_evidence'])
+        self.assertEqual(journey['status'],'Partial RCV documented')
         self.assertFalse(journey['steps'][2]['done'])
         with db() as c:
             c.execute('INSERT INTO po_documents(po_id,filename,stored_name,document_type) VALUES(?,?,?,?)',(po,'goods-receipt.pdf',f'test-gr-{po}.pdf','GR'))
         journey=self.client.get(f'/api/po-workflow/{po}').json()
         self.assertTrue(journey['has_gr'])
         self.assertIsNone(journey['next_document'])
+
+    def test_admin_can_set_tender_stages_without_changing_marketplace_stages(self):
+        before=self.client.get('/api/workflow-stages/marketplace').json()['stages']
+        changed=self.client.put('/api/workflow-stages/tender',json={'stages':['PO','ASN','Dispatched','Delivery','GR']},headers=self.headers)
+        self.assertEqual(changed.status_code,200,changed.text)
+        self.assertEqual(self.client.get('/api/workflow-stages/marketplace').json()['stages'],before)
 
     def test_masterlist_continuation_and_sial_value(self):
         master=workbook({'Tender':[['PO Number','Item Code','Qty','Due Date','Delivery Address','Total Value'],['4600999999','RIM-70',200,'01.12.2026','Riyadh',100]],'Marketplace':[['PO Number','Item Code','Qty','Due Date','Delivery Address','Total Value'],['3001999999','RIMZP-45',100,'01.12.2026','Dammam',300],[None,'RIMZP-50',100,'15.12.2026','Dammam',300]]})

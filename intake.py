@@ -194,7 +194,8 @@ def batch_report(batch_id:int,request:Request):
 def identify_document(text):
     lower=' '.join(text.lower().split())
     matches=[]
-    for code,pattern in [('GR',r'goods receipt|(?:plant info.*supplier ref\..*storage\.loc\. info.*wms ref\.)'),
+    for code,pattern in [('Delivery Note',r'delivery note\s*/\s*partial invoice|delivery note\s*(?:no\.?|number)'),
+                         ('GR',r'goods receipt|(?:plant info.*supplier ref\..*storage\.loc\. info.*wms ref\.)'),
                          ('MRR',r'material receiving report|material receipt report|\bMRR\b'),
                          ('RCV',r'receiving record|\bRCV\b'),
                          ('Rejection Form',r'rejection form'),('ASN',r'advanced? shipping (?:notice|notification)'),

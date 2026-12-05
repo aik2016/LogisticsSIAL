@@ -52,6 +52,8 @@ def upload_delivery(c,row):
         required=['Rejection Form']
     attached={r[0] for r in c.execute('SELECT document_type FROM po_documents WHERE po_id=? AND deleted_at IS NULL',(row['po_id'],))}
     attached.update(r[0] for r in c.execute("SELECT kind FROM upload_reviews WHERE po_id=? AND state='completed' AND deleted_at IS NULL",(row['po_id'],)))
+    if not invoice['po_number'].startswith(('4300','4600')) and 'Delivery Note' in attached:
+        required=[]  # A stamped partial delivery note is receiving evidence; ask for no duplicate receipt document.
     return {'invoice_id':invoice['id'],'invoice_status':invoice['status'],'asn_delivery_date':date,
             'delivery_reply':row['delivery_reply'] or '', 'po_status':invoice['po_status'],
             'po_number':invoice['po_number'],'booked_qty':invoice['booked_qty'],
@@ -95,6 +97,8 @@ async def preview_upload(request:Request,file:UploadFile=File(...)):
         kind=identify_document(text) or ''
         if 'ASN Number' in text and ('Tax Invoice' in text or 'Invoice Number : T-INV' in text):kind='Full invoice'
         elif 'ASN ID' in text:kind='ASN'
+        elif 'delivery note' in filename.lower() and kind not in ('GR','MRR','RCV'):kind='Delivery Note'
+        elif filename.lower().startswith('nupco po') and kind in ('','PO'):kind='PO'
     matches=set(re.findall(r'\b(?:300\d{7}|4[36]00\d{6})\b',text))
     with db() as c:
         po_ids={r['id'] for number in matches for r in c.execute('SELECT id FROM pos WHERE number=?',(number,))}

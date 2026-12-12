@@ -54,7 +54,8 @@ def apply_full_invoice(c, doc_id, po_id, text, user, comparison=None):
         matches=c.execute("SELECT id,item_code FROM po_lines WHERE po_id=? AND ltrim(line_no,'0')=?",(po_id,line['number'].lstrip('0'))).fetchall()
         if len(matches)!=1 or matches[0]['item_code']!=line['item']:return finish('Review ASN PO line '+line['number'])
         for lot in line['batches']:
-            batch=c.execute('SELECT id FROM batches WHERE batch_no=? AND item_code=?',(lot['batch'],line['item'])).fetchone()
+            batch=c.execute('SELECT id,expiry_date FROM batches WHERE batch_no=? AND item_code=?',(lot['batch'],line['item'])).fetchone()
+            if batch and batch['expiry_date'] and batch['expiry_date']!=datetime.strptime(lot['expires'],'%d-%m-%Y').date().isoformat():return finish('Review expiry '+lot['batch'])
             if not batch or lot['unit']!='EA' or lot['quantity']<=0:return finish('Review stock batch '+lot['batch'])
             allocations.append(InvoiceLine(po_line_id=matches[0]['id'],batch_id=batch['id'],quantity=lot['quantity']))
     if not allocations:return finish('Review ASN batch allocations')
@@ -116,7 +117,8 @@ def apply_evidence(c,doc_id,po_id,kind,text,user):
             matches=c.execute("SELECT id,item_code FROM po_lines WHERE po_id=? AND ltrim(line_no,'0')=?",(po_id,line['number'].lstrip('0'))).fetchall()
             if len(matches)!=1 or matches[0]['item_code']!=line['item']:return finish('Review PO item match')
             for lot in lots:
-                batch=c.execute('SELECT id FROM batches WHERE batch_no=? AND item_code=?',(lot['batch'],line['item'])).fetchone()
+                batch=c.execute('SELECT id,expiry_date FROM batches WHERE batch_no=? AND item_code=?',(lot['batch'],line['item'])).fetchone()
+                if batch and batch['expiry_date'] and batch['expiry_date']!=datetime.strptime(lot['expires'],'%d-%m-%Y').date().isoformat():return finish('Review expiry '+lot['batch'])
                 if not batch or lot['unit']!='EA' or lot['quantity']<=0:return finish('Review batch or quantity')
                 allocations.append(InvoiceLine(po_line_id=matches[0]['id'],batch_id=batch['id'],quantity=lot['quantity']))
     if not user['is_admin'] and 'pos_edit' not in user['permissions'].split(',') and not c.execute("SELECT 1 FROM tasks WHERE po_id=? AND assigned_to=? AND task_type='asn_booking' AND status IN ('open','returned','in_progress')",(po_id,user['username'])).fetchone():return finish('Review shipment assignment')

@@ -261,7 +261,7 @@ class Task(BaseModel):
     details: str = ''
 
 
-RELEASE='20261205-journey.2'
+RELEASE='20261212-follow.1'
 
 @app.get('/release')
 def release():
@@ -509,7 +509,7 @@ def add_invoice(v:Invoice):
     return reserve_invoice(v)
 
 
-def reserve_invoice(v:Invoice, connection=None):
+def reserve_invoice(v:Invoice, connection=None, *, reviewed_asn=False):
     if not v.lines: missing('Invoice needs at least one line')
     with (db() if connection is None else nullcontext(connection)) as c:
         if connection is None:c.execute('BEGIN IMMEDIATE')
@@ -520,8 +520,9 @@ def reserve_invoice(v:Invoice, connection=None):
         prefix = 'M' if po['number'].startswith('300') else 'T'
         reference=v.number.strip().upper()
         assigned=c.execute('SELECT number FROM po_invoice_numbers WHERE po_id=?',(v.po_id,)).fetchone()
-        if assigned and reference!=assigned['number']:missing('Use the invoice number already assigned to this PO')
+        if assigned and reference!=assigned['number'] and not reviewed_asn:missing('Use the invoice number already assigned to this PO')
         legacy=bool(__import__('re').fullmatch(r'(?:0\d{2,}|N\d{2,})',reference))
+        if reviewed_asn and re.fullmatch(r"(?:NP[0-9]+|[MT]-INV-[0-9]{4}-[0-9]+)",reference): legacy=True
         if not legacy and not __import__('re').fullmatch(prefix+r'(?:\d{4,}|-INV-\d{4,})',reference): missing(f'Invoice number must start with {prefix}, {prefix}-INV-, 000, or N00')
         reserved=c.execute('SELECT po_id FROM po_invoice_numbers WHERE number=?',(reference,)).fetchone()
         if reserved and reserved['po_id']!=v.po_id:raise HTTPException(409,{'message':'Invoice number assigned to another PO'})
@@ -561,44 +562,49 @@ def reserve_invoice(v:Invoice, connection=None):
 
 @app.patch('/api/invoices/{invoice_id}/status')
 def invoice_status(invoice_id:int,v:Status):
+    with db() as c:
+        c.execute('BEGIN IMMEDIATE')
+        return transition_invoice(c,invoice_id,v)
+
+
+def transition_invoice(c,invoice_id,v):
     valid={'booked','dispatched','delivered','gr_issued','uploaded','paid','cancelled'}
     if v.status not in valid: missing('Unknown status')
-    with db() as c:
-        inv=c.execute('SELECT * FROM invoices WHERE id=?',(invoice_id,)).fetchone()
-        if not inv: raise HTTPException(404,'Invoice not found')
-        old=inv['status']
-        allowed={'booked':{'dispatched','delivered','cancelled'},'dispatched':{'delivered','cancelled'},'delivered':{'gr_issued'},'gr_issued':{'uploaded'},'uploaded':{'paid'},'paid':set(),'cancelled':set()}
-        if v.status not in allowed[old]: missing(f'Cannot move from {old} to {v.status}')
-        if not v.confirmed: missing('Confirmation required for inventory or financial status changes')
-        if v.status=='delivered':
-            for line in rows(c,'SELECT batch_id,quantity FROM invoice_lines WHERE invoice_id=?',(invoice_id,)):
-                stock=c.execute('SELECT quantity FROM batches WHERE id=?',(line['batch_id'],)).fetchone()['quantity']
-                if stock<line['quantity']: missing('Insufficient batch stock to deliver')
-                c.execute('UPDATE batches SET quantity=quantity-? WHERE id=?',(line['quantity'],line['batch_id']))
-                c.execute("INSERT INTO movements(batch_id,invoice_id,quantity,type) VALUES(?,?,?,'delivery')",(line['batch_id'],invoice_id,-line['quantity']))
-        column={'dispatched':'dispatched_at','delivered':'delivered_at','gr_issued':'gr_at','uploaded':'uploaded_at'}.get(v.status)
-        if column: c.execute(f'UPDATE invoices SET status=?,{column}=? WHERE id=?',(v.status,v.when or business_today().isoformat(),invoice_id))
-        else: c.execute('UPDATE invoices SET status=? WHERE id=?',(v.status,invoice_id))
-        po_id=inv['po_id']
-        if v.status=='cancelled' and not c.execute("SELECT 1 FROM invoices WHERE po_id=? AND status='dispatched'",(po_id,)).fetchone():
-            c.execute("UPDATE pos SET status='dispatch_cancelled' WHERE id=? AND status='dispatched'",(po_id,))
-        if v.status in ('dispatched','delivered','gr_issued'):
-            totals=c.execute('''SELECT COALESCE(SUM(l.quantity),0) ordered,
-              COALESCE((SELECT SUM(il.quantity) FROM invoice_lines il JOIN invoices i ON i.id=il.invoice_id
-                WHERE i.po_id=? AND i.status IN ('delivered','gr_issued','uploaded','paid')),0) delivered
-              FROM po_lines l WHERE l.po_id=?''',(po_id,po_id)).fetchone()
-            if v.status=='dispatched':
-                c.execute("UPDATE pos SET status='dispatched' WHERE id=? AND status IN ('open','asn_booked')",(po_id,))
-            elif totals['ordered'] and totals['delivered']>=totals['ordered']:
-                c.execute('UPDATE pos SET status=? WHERE id=?',(v.status,po_id))
-            elif v.status=='delivered' and not c.execute("SELECT 1 FROM invoices WHERE po_id=? AND status='dispatched'",(po_id,)).fetchone():
-                c.execute("UPDATE pos SET status='delivered' WHERE id=?",(po_id,))
-        if v.status=='uploaded':c.execute("UPDATE pos SET invoice_status='invoiced_up' WHERE id=?",(po_id,))
-        if v.status=='paid':
-            remaining=c.execute("SELECT COUNT(*) FROM invoices WHERE po_id=? AND status!='paid'",(po_id,)).fetchone()[0]
-            po=c.execute('SELECT status FROM pos WHERE id=?',(po_id,)).fetchone()
-            if remaining==0 and po['status'] in ('delivered','gr_issued'):
-                c.execute("UPDATE pos SET invoice_status='paid',archived=1 WHERE id=?",(po_id,))
+    inv=c.execute('SELECT * FROM invoices WHERE id=?',(invoice_id,)).fetchone()
+    if not inv: raise HTTPException(404,'Invoice not found')
+    old=inv['status']
+    allowed={'booked':{'dispatched','delivered','cancelled'},'dispatched':{'delivered','cancelled'},'delivered':{'gr_issued'},'gr_issued':{'uploaded'},'uploaded':{'paid'},'paid':set(),'cancelled':set()}
+    if v.status not in allowed[old]: missing(f'Cannot move from {old} to {v.status}')
+    if not v.confirmed: missing('Confirmation required for inventory or financial status changes')
+    if v.status=='delivered':
+        for line in rows(c,'SELECT batch_id,quantity FROM invoice_lines WHERE invoice_id=?',(invoice_id,)):
+            stock=c.execute('SELECT quantity FROM batches WHERE id=?',(line['batch_id'],)).fetchone()['quantity']
+            if stock<line['quantity']: missing('Insufficient batch stock to deliver')
+            c.execute('UPDATE batches SET quantity=quantity-? WHERE id=?',(line['quantity'],line['batch_id']))
+            c.execute("INSERT INTO movements(batch_id,invoice_id,quantity,type) VALUES(?,?,?,'delivery')",(line['batch_id'],invoice_id,-line['quantity']))
+    column={'dispatched':'dispatched_at','delivered':'delivered_at','gr_issued':'gr_at','uploaded':'uploaded_at'}.get(v.status)
+    if column: c.execute(f'UPDATE invoices SET status=?,{column}=? WHERE id=?',(v.status,v.when or business_today().isoformat(),invoice_id))
+    else: c.execute('UPDATE invoices SET status=? WHERE id=?',(v.status,invoice_id))
+    po_id=inv['po_id']
+    if v.status=='cancelled' and not c.execute("SELECT 1 FROM invoices WHERE po_id=? AND status='dispatched'",(po_id,)).fetchone():
+        c.execute("UPDATE pos SET status='dispatch_cancelled' WHERE id=? AND status='dispatched'",(po_id,))
+    if v.status in ('dispatched','delivered','gr_issued'):
+        totals=c.execute('''SELECT COALESCE(SUM(l.quantity-coalesce(l.cancelled_qty,0)),0) ordered,
+          COALESCE((SELECT SUM(il.quantity) FROM invoice_lines il JOIN invoices i ON i.id=il.invoice_id
+            WHERE i.po_id=? AND i.status IN ('delivered','gr_issued','uploaded','paid')),0) delivered
+          FROM po_lines l WHERE l.po_id=?''',(po_id,po_id)).fetchone()
+        if v.status=='dispatched':
+            c.execute("UPDATE pos SET status='dispatched' WHERE id=? AND status IN ('open','asn_booked')",(po_id,))
+        elif totals['ordered'] and totals['delivered']>=totals['ordered']:
+            c.execute('UPDATE pos SET status=? WHERE id=?',(v.status,po_id))
+        elif v.status=='delivered' and not c.execute("SELECT 1 FROM invoices WHERE po_id=? AND status='dispatched'",(po_id,)).fetchone():
+            c.execute("UPDATE pos SET status=CASE WHEN EXISTS(SELECT 1 FROM invoices WHERE po_id=? AND status='booked') THEN 'booked' ELSE 'open' END WHERE id=?",(po_id,po_id))
+    if v.status=='uploaded':c.execute("UPDATE pos SET invoice_status='invoiced_up' WHERE id=?",(po_id,))
+    if v.status=='paid':
+        remaining=c.execute("SELECT COUNT(*) FROM invoices WHERE po_id=? AND status!='paid'",(po_id,)).fetchone()[0]
+        po=c.execute('SELECT status FROM pos WHERE id=?',(po_id,)).fetchone()
+        if remaining==0 and po['status'] in ('delivered','gr_issued'):
+            c.execute("UPDATE pos SET invoice_status='paid',archived=1 WHERE id=?",(po_id,))
     return {'ok':True}
 
 
@@ -691,3 +697,4 @@ import report_images
 import assignment_studio
 import po_amendments
 import po_workflow
+import followup

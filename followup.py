@@ -1,0 +1,724 @@
+"""Shipment appointments use the existing invoice and its reservation for their whole lifetime."""
+
+import json, re, hashlib, secrets
+from collections import defaultdict
+from datetime import datetime
+from starlette.concurrency import run_in_threadpool
+from fastapi import Request, UploadFile, HTTPException, Response
+from app import (
+    app,
+    db,
+    rows,
+    business_today,
+    outstanding_by_line,
+    Invoice,
+    reserve_invoice,
+    transition_invoice,
+    Status,
+)
+from booking_documents import read_asn, field
+from intake import extract_text
+
+with db() as c:
+    c.executescript("""
+    CREATE TABLE IF NOT EXISTS asn_file(digest TEXT PRIMARY KEY,original BLOB);
+    CREATE TABLE IF NOT EXISTS appointment(id INTEGER PRIMARY KEY,invoice INTEGER REFERENCES invoices(id),
+      filename TEXT,digest TEXT REFERENCES asn_file(digest),payload TEXT,sequence INTEGER,actor TEXT,created TEXT DEFAULT CURRENT_TIMESTAMP);
+    CREATE INDEX IF NOT EXISTS appointment_invoice ON appointment(invoice);
+    CREATE TABLE IF NOT EXISTS receipt_note(invoice INTEGER PRIMARY KEY REFERENCES invoices(id),actor TEXT,note TEXT,received TEXT);
+    CREATE TABLE IF NOT EXISTS receipt_part(invoice INTEGER PRIMARY KEY REFERENCES invoices(id),parent INTEGER REFERENCES invoices(id));
+    CREATE TABLE IF NOT EXISTS receipt_gr(invoice INTEGER PRIMARY KEY REFERENCES invoices(id), document INTEGER UNIQUE REFERENCES po_documents(id));
+    CREATE TABLE IF NOT EXISTS location(kind TEXT,entity INTEGER,warehouse TEXT,PRIMARY KEY(kind,entity));
+    CREATE TABLE IF NOT EXISTS inbound(id INTEGER PRIMARY KEY,origin TEXT,warehouse TEXT,sku TEXT REFERENCES items(code),qty INTEGER,received INTEGER DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS eta(id INTEGER PRIMARY KEY,inbound_id INTEGER REFERENCES inbound(id),day TEXT,state TEXT,source TEXT,actor TEXT,created TEXT DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE IF NOT EXISTS arrival(id INTEGER PRIMARY KEY,inbound_id INTEGER REFERENCES inbound(id),batch INTEGER REFERENCES batches(id),qty INTEGER,actor TEXT,created TEXT DEFAULT CURRENT_TIMESTAMP);
+    """)
+
+
+def check(ok, reason="review"):
+    if not ok:
+        raise HTTPException(409, reason)
+
+
+def access(request, *rights):
+    u = request.state.user
+    if not u["is_admin"] and not set(u["permissions"].split(",")).intersection(rights):
+        raise HTTPException(403, "Forbidden")
+    return u["username"]
+
+
+def day(s):
+    for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%d.%m.%Y"):
+        try:
+            return datetime.strptime(str(s), fmt).date().isoformat()
+        except ValueError:
+            pass
+    return ""
+
+
+def documents(text):
+    """Group repeated SKU rows by ASN, never by purchase order alone."""
+    summary = re.findall(
+        r"(?m)^\s*(\d+-\d+-\d+)\s+(\d{10})\s+(\d{2}\.\d{2}\.\d{4})\s+(\S+)\s+([\d,]+)\s+(\S+)\s+(\S+)\s*$",
+        text,
+    )
+    if not summary:
+        return [extract(text)]
+    groups = {}
+    destination = re.search(r"(?im)^\s*ASN Delivery Summary[ \t]*[-–—][ \t]*(.+)$", text)
+    for a, p, d, sku, q, b, i in summary:
+        v = groups.setdefault(
+            a,
+            dict(
+                asn=a,
+                po=p,
+                delivery=day(d),
+                invoice=i,
+                supply="",
+                warehouse="",
+                destination=destination[1].strip() if destination else "",
+                lots=[],
+                conflicts=[],
+            ),
+        )
+        for k, value in [("po", p), ("delivery", day(d)), ("invoice", i)]:
+            if v[k] != value:
+                v[k] = ""
+                v["conflicts"].append(k)
+        v["lots"].append(dict(line="", sku=sku, batch=b, qty=int(q.replace(",", "")), expiry=""))
+    return list(groups.values())
+
+
+def extract(text):
+    r = read_asn(text)
+    out = {k: r[k] for k in ("asn", "po", "invoice", "destination")}
+    out.update(
+        delivery=day(r["delivery"]),
+        supply=day(field(text, "Supply Date")),
+        warehouse=field(text, "Warehouse"),
+        lots=[],
+        conflicts=[],
+    )
+    if r["status"] and r["status"].lower() != "approved":
+        out["conflicts"].append("Status " + r["status"])
+    for label in (
+        "ASN ID",
+        "PO Number",
+        "Invoice Number",
+        "Delivery Date",
+        "Ship To",
+        "Warehouse",
+        "Supply Date",
+    ):
+        vals = {field(line, label) for line in text.splitlines()} - {""}
+        if len(vals) > 1:
+            out["conflicts"].append(label)
+    if not r["lines"] and any(field(text, k) for k in ("SKU", "Item Code", "Batch Number")):
+        qty = field(text, r"(?:Quantity|Qty)").replace(",", "")
+        out["lots"].append(
+            dict(
+                line=field(text, "PO Line"),
+                sku=field(text, "SKU") or field(text, "Item Code"),
+                qty=qty if qty.isdigit() else "",
+                batch=field(text, "Batch Number"),
+                expiry=day(field(text, "Expiry Date")),
+            )
+        )
+    for line in r["lines"]:
+        for b in line["batches"] or [{}]:
+            if b and b.get("unit") != "EA":
+                out["conflicts"].append("Unit")
+            out["lots"].append(
+                dict(
+                    line=line["number"],
+                    sku=line["item"],
+                    batch=b.get("batch", ""),
+                    qty=b.get("quantity", ""),
+                    expiry=day(b.get("expires")),
+                )
+            )
+    return out
+
+
+@app.post("/api/follow/read")
+async def read(file: UploadFile, request: Request):
+    content = await file.read(16000001)
+    check(0 < len(content) <= 16000000 and content.startswith(b"%PDF-"), "pdf")
+    try:
+        parsed = documents(await run_in_threadpool(extract_text, content))
+    except (ValueError, RuntimeError, HTTPException):
+        parsed = [extract("")]
+    check(len(parsed) <= 100, "pdf")
+    result = []
+    with db() as c:
+        digest = hashlib.sha256(content).hexdigest()
+        c.execute("INSERT OR IGNORE INTO asn_file VALUES(?,?)", (digest, content))
+        for v in parsed:
+            key = c.execute(
+                "INSERT INTO appointment(filename,digest,actor,payload) VALUES(?,?,?,?)",
+                (file.filename, digest, request.state.user["username"], json.dumps(v)),
+            ).lastrowid
+            result.append(dict(id=key, **v))
+    return dict(**result[0], others=result[1:])
+
+
+@app.get("/api/follow/file/{key}")
+def original(key: int, request: Request):
+    actor = access(request, "reports_view", "pos_view", "pos_edit", "invoice_edit")
+    with db() as c:
+        r = c.execute("SELECT * FROM appointment JOIN asn_file USING(digest) WHERE id=?", (key,)).fetchone()
+        check(r and (r["invoice"] or actor == r["actor"]))
+        return Response(
+            r["original"], media_type="application/pdf", headers={"Cache-Control": "private, no-store"}
+        )
+
+
+def balances(c):
+    lines = rows(
+        c,
+        """SELECT l.*,p.number,p.archived,p.status,w.warehouse,
+      coalesce(sum(CASE WHEN i.status IN ('booked','dispatched') THEN il.quantity END),0) reserved,
+      coalesce(sum(CASE WHEN i.status IN ('delivered','gr_issued','uploaded','paid') THEN il.quantity END),0) delivered_qty
+      FROM po_lines l JOIN pos p ON p.id=l.po_id LEFT JOIN invoice_lines il ON il.po_line_id=l.id
+      LEFT JOIN invoices i ON i.id=il.invoice_id LEFT JOIN location w ON w.kind='line' AND w.entity=l.id
+      GROUP BY l.id ORDER BY l.due_date,l.id""",
+    )
+    left = outstanding_by_line(c, lines)
+    for l in lines:
+        l["remaining"] = left[l["id"]]
+        l["need"] = max(0, l["remaining"] - l["reserved"])
+    batches = rows(
+        c,
+        """SELECT b.*,w.warehouse,b.quantity-coalesce(sum(CASE WHEN i.status IN ('booked','dispatched') THEN il.quantity END),0) free
+      FROM batches b LEFT JOIN invoice_lines il ON il.batch_id=b.id LEFT JOIN invoices i ON i.id=il.invoice_id
+      LEFT JOIN location w ON w.kind='batch' AND w.entity=b.id GROUP BY b.id""",
+    )
+    return lines, batches
+
+
+def signature(v):
+    return sorted(
+        (x["line"].lstrip("0"), x["sku"], x["batch"], x["expiry"], int(x["qty"])) for x in v["lots"]
+    )
+
+
+def evaluate(c, v, doc):
+    errors = []
+    for k in ("po", "asn", "invoice", "warehouse", "destination", "delivery", "lots"):
+        if not v.get(k):
+            errors.append(k)
+    if (
+        day(v.get("delivery")) != v.get("delivery")
+        or not day(v.get("delivery"))
+        or v.get("supply")
+        and not day(v["supply"])
+    ):
+        errors.append("dates")
+    if json.loads(doc["payload"]).get("conflicts") and not v.get("verified"):
+        errors.append("conflict")
+    lines, batches = balances(c)
+    allocations = []
+    used = defaultdict(int)
+    demand = defaultdict(int)
+    for x in v.get("lots", []):
+        for k in ("sku", "batch", "expiry", "qty"):
+            if not x.get(k):
+                errors.append(k)
+        if not re.fullmatch("[1-9][0-9]{0,8}", str(x.get("qty", ""))):
+            errors.append("qty")
+            continue
+        match = [
+            l
+            for l in lines
+            if l["number"] == v.get("po")
+            and l["item_code"] == x.get("sku")
+            and (not x.get("line") or l["line_no"].lstrip("0") == x["line"].lstrip("0"))
+        ]
+        if len(match) != 1:
+            errors.append("line")
+            continue
+        l = match[0]
+        x["line"] = l["line_no"]
+        if l["warehouse"] and l["warehouse"] != v.get("warehouse"):
+            errors.append("warehouse")
+        b = next((b for b in batches if b["item_code"] == x["sku"] and b["batch_no"] == x.get("batch")), None)
+        if not b:
+            errors.append("batch")
+            continue
+        if not b["warehouse"] or b["warehouse"] != v.get("warehouse"):
+            errors.append("warehouse")
+        if (
+            not day(x.get("expiry"))
+            or day(b["expiry_date"]) != x["expiry"]
+            or x["expiry"] < v.get("delivery", "")
+        ):
+            errors.append("expiry")
+        q = int(x["qty"])
+        used[b["id"]] += q
+        demand[l["id"]] += q
+        allocations.append(dict(batch_id=b["id"], po_line_id=l["id"], quantity=q))
+    if len(set((x["po_line_id"], x["batch_id"]) for x in allocations)) != len(allocations):
+        errors.append("conflict")
+    if errors:
+        return dict(kind="review", issues=sorted(set(errors)))
+    po = l["po_id"]
+    if l["archived"] or l["status"] in ("cancelled", "paid", "gr_issued"):
+        return dict(kind="review", issues=["history"])
+    candidates = rows(
+        c,
+        """SELECT i.*,a.payload FROM invoices i LEFT JOIN appointment a ON a.sequence=
+        (SELECT max(sequence) FROM appointment WHERE invoice=i.id)
+        WHERE i.status!='cancelled' AND (i.asn_number=? OR i.po_id=?)""",
+        (v["asn"], po),
+    )
+    same = [i for i in candidates if i["asn_number"] == v["asn"]]
+    if same:
+        actual = sorted(
+            tuple(x)
+            for x in c.execute(
+                "SELECT po_line_id,batch_id,quantity FROM invoice_lines WHERE invoice_id=?", (same[0]["id"],)
+            )
+        )
+        if actual != sorted((x["po_line_id"], x["batch_id"], x["quantity"]) for x in allocations):
+            return dict(kind="review", issues=["conflict"])
+        i = same[0]
+        old = json.loads(i["payload"] or "{}")
+        if (
+            len(same) != 1
+            or not old
+            or any(old[k] != v[k] for k in ("po", "destination", "invoice", "warehouse"))
+            or signature(old) != signature(v)
+        ):
+            return dict(kind="review", issues=["conflict"])
+        if i["asn_date"] == v["delivery"]:
+            return dict(kind="duplicate", issues=["identical"])
+        if any(b["free"] < 0 for b in batches if b["id"] in used):
+            return dict(kind="review", issues=["stock"])
+        if (
+            i["status"] != "booked"
+            or any(
+                json.loads(a[0])["delivery"] == v["delivery"]
+                for a in c.execute("SELECT payload FROM appointment WHERE invoice=?", (i["id"],))
+            )
+            or c.execute(
+                "SELECT 1 FROM appointment WHERE invoice=? AND digest=?", (i["id"], doc["digest"])
+            ).fetchone()
+        ):
+            return dict(kind="review", issues=["history"])
+        return dict(
+            kind="rescheduled", issues=["dateOnly"], previous=i["asn_date"], invoice_id=i["id"], po_id=po
+        )
+    for i in candidates:
+        if i["payload"]:
+            old = json.loads(i["payload"])
+            if signature(old) == signature(v):
+                return dict(kind="review", issues=["conflict"])
+        elif i["reference_number"] == v["invoice"] or sorted(
+            tuple(x)
+            for x in c.execute(
+                "SELECT po_line_id,batch_id,quantity FROM invoice_lines WHERE invoice_id=?", (i["id"],)
+            )
+        ) == sorted((x["po_line_id"], x["batch_id"], x["quantity"]) for x in allocations):
+            return dict(kind="review", issues=["conflict"])
+    if c.execute(
+        "SELECT 1 FROM invoices WHERE reference_number=? AND po_id!=?", (v["invoice"].upper(), po)
+    ).fetchone():
+        errors.append("invoice")
+    if any(used[b["id"]] > b["free"] for b in batches if b["id"] in used):
+        errors.append("stock")
+    relevant = [l for l in lines if l["po_id"] == po]
+    if any(demand[l["id"]] > l["need"] for l in relevant):
+        errors.append("balance")
+    if errors:
+        return dict(kind="review", issues=errors)
+    partial = bool(candidates) or any(demand[l["id"]] < l["need"] for l in relevant)
+    return dict(
+        kind="partial" if partial else "new",
+        issues=["split" if partial else "unique"],
+        po_id=po,
+        allocations=allocations,
+    )
+
+
+@app.post("/api/follow/check/{key}")
+def inspect(key: int, v: dict, request: Request, confirm: str = ""):
+    actor = request.state.user["username"]
+    with db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        doc = c.execute(
+            "SELECT * FROM appointment WHERE id=? AND actor=? AND invoice IS NULL", (key, actor)
+        ).fetchone()
+        check(doc)
+        if c.execute(
+            "SELECT 1 FROM appointment WHERE digest=? AND invoice IS NOT NULL AND json_extract(payload, '$.asn')=?",
+            (doc["digest"], v.get("asn")),
+        ).fetchone():
+            return dict(kind="duplicate", issues=["identical"])
+        for k in ("asn", "invoice", "po", "warehouse", "destination", "delivery", "supply"):
+            check(isinstance(v.get(k, ""), str), k)
+            v[k] = v.get(k, "").strip()
+        if not isinstance(v.get("lots"), list) or not all(isinstance(x, dict) for x in v["lots"]):
+            raise HTTPException(422, "lots")
+        for lot in v["lots"]:
+            for k in ("sku", "line", "batch", "expiry"):
+                check(isinstance(lot.get(k, ""), str), k)
+                lot[k] = lot.get(k, "").strip()
+        # Only persisted review fields form the immutable shipment history.
+        v = {
+            k: v[k]
+            for k in (
+                "asn",
+                "invoice",
+                "po",
+                "warehouse",
+                "destination",
+                "delivery",
+                "supply",
+                "lots",
+                "verified",
+                "previous",
+            )
+            if k in v
+        }
+        result = evaluate(c, v, doc)
+        if not confirm:
+            return result
+        check(confirm == result["kind"] and confirm in ("new", "partial", "rescheduled"), "conflict")
+        po = result["po_id"]
+        if confirm == "rescheduled":
+            iid = result["invoice_id"]
+            check(v.get("previous") == result["previous"], "conflict")
+            c.execute("UPDATE invoices SET asn_date=? WHERE id=?", (v["delivery"], iid))
+            c.execute(
+                "UPDATE tasks SET planned_delivery_date=?,asn_date=? WHERE shipment_invoice_id=?",
+                (v["delivery"], v["delivery"], iid),
+            )
+        else:
+            iid = reserve_invoice(
+                Invoice(
+                    number=v["invoice"],
+                    po_id=po,
+                    asn_number=v["asn"],
+                    asn_date=v["delivery"],
+                    lines=result["allocations"],
+                ),
+                c,
+                reviewed_asn=True,
+            )["id"]
+            for x in result["allocations"]:
+                c.execute(
+                    "INSERT OR IGNORE INTO location VALUES('line',?,?)", (x["po_line_id"], v["warehouse"])
+                )
+        c.execute(
+            "UPDATE pos SET status=CASE WHEN status='open' THEN 'booked' ELSE status END,asn_number=?,asn_date=? WHERE id=?",
+            (v["asn"], v["delivery"], po),
+        )
+        c.execute(
+            "INSERT INTO po_status_events(po_id,status,reason,user_id) VALUES(?,?,?,?)",
+            (po, "booked", confirm + " ASN " + v["asn"] + " " + v["delivery"], request.state.user["id"]),
+        )
+        c.execute(
+            "UPDATE appointment SET sequence=(SELECT coalesce(max(sequence),0)+1 FROM appointment),invoice=?,payload=? WHERE id=?",
+            (iid, json.dumps(v), key),
+        )
+        return dict(saved=iid)
+
+
+def matched_gr(c):
+    # A PO-level attachment alone cannot confirm any of its shipments.
+    found = defaultdict(list)
+    for doc in rows(
+        c,
+        """SELECT d.id,d.po_id,d.filename,r.extracted FROM po_documents d
+          JOIN upload_reviews r ON r.sha256=d.sha256 AND r.po_id=d.po_id
+          WHERE d.document_type='GR' AND d.deleted_at IS NULL AND r.deleted_at IS NULL
+          AND r.kind='GR' AND r.state='completed' AND d.id NOT IN (SELECT document FROM receipt_gr)
+          GROUP BY d.id""",
+    ):
+        tokens = set(re.findall(r"[A-Z0-9]+(?:[-/][A-Z0-9]+)*", doc["extracted"].upper()))
+        candidates = [
+            i
+            for i in c.execute(
+                "SELECT * FROM invoices WHERE po_id=? AND status!='cancelled' AND id NOT IN (SELECT invoice FROM receipt_part)",
+                (doc["po_id"],),
+            )
+            if i["asn_number"] in tokens or i["reference_number"] in tokens
+        ]
+        if len(candidates) == 1:
+            found[candidates[0]["id"]].append(dict(id=doc["id"], name=doc["filename"]))
+    return found
+
+
+@app.post("/api/follow/receive/{iid}")
+def receive(iid: int, v: dict, request: Request):
+    check(
+        day(v.get("received")) == v.get("received")
+        and day(v.get("received"))
+        and v["received"] <= business_today().isoformat(),
+        "proof",
+    )
+    with db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        # Split only the proved quantities off the active reservation. The original
+        # ASN and its full allocation remain immutable in appointment history.
+        inv = c.execute(
+            "SELECT * FROM invoices WHERE id=? AND status IN ('booked','dispatched')", (iid,)
+        ).fetchone()
+        check(inv, "history")
+        lots = rows(c, "SELECT * FROM invoice_lines WHERE invoice_id=?", (iid,))
+        check(lots, "lots")
+        amounts = v.get("amounts")
+        if amounts is not None:
+            check(isinstance(amounts, dict) and set(amounts) == {str(x["id"]) for x in lots}, "balance")
+            for x in lots:
+                q = amounts[str(x["id"])]
+                check(type(q) is int and 0 <= q <= x["quantity"], "balance")
+                x["take"] = q
+            check(any(x["take"] for x in lots), "qty")
+        note = v.get("note", "").strip()
+        if v.get("gr"):
+            gr = int(v["gr"])
+            check(any(x["id"] == gr for x in matched_gr(c)[iid]), "conflict")
+            note = f"GR #{gr} " + note
+        check(note, "proof")
+        if amounts:
+            check(int(v.get("previous", -1)) == sum(x["quantity"] for x in lots), "balance")
+        if amounts and any(x["take"] != x["quantity"] for x in lots):
+            check(c.execute("SELECT 1 FROM appointment WHERE invoice=?", (iid,)).fetchone(), "review")
+            parent = iid
+            iid = c.execute(
+                """INSERT INTO invoices(number,reference_number,po_id,status,asn_date,dispatched_at)
+                VALUES(?,?,?,?,?,?)""",
+                (
+                    inv["number"] + "#RCV-" + secrets.token_hex(5),
+                    inv["reference_number"],
+                    inv["po_id"],
+                    inv["status"],
+                    inv["asn_date"],
+                    inv["dispatched_at"],
+                ),
+            ).lastrowid
+            c.execute("INSERT INTO receipt_part VALUES(?,?)", (iid, parent))
+            for x in lots:
+                if not x["take"]:
+                    continue
+                if x["take"] == x["quantity"]:
+                    c.execute("UPDATE invoice_lines SET invoice_id=? WHERE id=?", (iid, x["id"]))
+                else:
+                    c.execute("UPDATE invoice_lines SET quantity=quantity-? WHERE id=?", (x["take"], x["id"]))
+                    c.execute(
+                        "INSERT INTO invoice_lines(invoice_id,po_line_id,batch_id,quantity) VALUES(?,?,?,?)",
+                        (iid, x["po_line_id"], x["batch_id"], x["take"]),
+                    )
+        if v.get("gr"):
+            c.execute("INSERT INTO receipt_gr VALUES(?,?)", (iid, gr))
+        transition_invoice(c, iid, Status(status="delivered", confirmed=True, when=v["received"]))
+        c.execute(
+            "INSERT INTO receipt_note VALUES(?,?,?,?)",
+            (iid, request.state.user["username"], note, v["received"]),
+        )
+    return {"ok": True}
+
+
+@app.post("/api/follow/stock/location")
+def locate(v: dict):
+    k = v["kind"]
+    check(k in ("batch", "line") and v["warehouse"].strip(), "warehouse")
+    with db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        table = "batches" if k == "batch" else "po_lines"
+        check(c.execute(f"SELECT id FROM {table} WHERE id=?", (v["id"],)).fetchone())
+        check(
+            not c.execute("SELECT 1 FROM location WHERE kind=? AND entity=?", (k, v["id"])).fetchone(),
+            "conflict",
+        )
+        c.execute("INSERT INTO location VALUES(?,?,?)", (k, v["id"], v["warehouse"].strip()))
+    return {"ok": True}
+
+
+@app.post("/api/follow/stock/inbound")
+def incoming(v: dict, request: Request):
+    actor = request.state.user["username"]
+    with db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        key = v.get("id")
+        if not key:
+            check(
+                v["origin"].strip()
+                and v["warehouse"].strip()
+                and int(v["qty"]) > 0
+                and c.execute("SELECT 1 FROM items WHERE code=?", (v["sku"],)).fetchone(),
+                "sku",
+            )
+            key = c.execute(
+                "INSERT INTO inbound(origin,warehouse,sku,qty) VALUES(?,?,?,?)",
+                (v["origin"], v["warehouse"].strip(), v["sku"], int(v["qty"])),
+            ).lastrowid
+        r = c.execute("SELECT * FROM inbound WHERE id=?", (key,)).fetchone()
+        check(r and r["received"] < r["qty"])
+        if v.get("batch"):
+            b = c.execute(
+                """SELECT b.* FROM batches b JOIN location w ON w.entity=b.id AND w.kind='batch'
+                WHERE b.item_code=? AND w.warehouse=? AND b.batch_no=?""",
+                (r["sku"], r["warehouse"], v["batch"]),
+            ).fetchone()
+            check(b, "batch")
+            q = int(v["qty"])
+            check(0 < q <= r["qty"] - r["received"] and int(v["previous"]) == r["received"], "balance")
+            c.execute("UPDATE inbound SET received=received+? WHERE id=?", (q, key))
+            c.execute("UPDATE batches SET quantity=quantity+? WHERE id=?", (q, b["id"]))
+            c.execute("INSERT INTO movements(batch_id,quantity,type) VALUES(?,?,'inbound')", (b["id"], q))
+            c.execute(
+                "INSERT INTO arrival(inbound_id,batch,qty,actor) VALUES(?,?,?,?)", (key, b["id"], q, actor)
+            )
+        else:
+            check(
+                v["source"].strip()
+                and (
+                    v["state"] == "awaiting"
+                    and not v["day"]
+                    or v["state"] in ("confirmed", "estimated")
+                    and day(v["day"])
+                ),
+                "dates",
+            )
+            c.execute(
+                "INSERT INTO eta(inbound_id,day,state,source,actor) VALUES(?,?,?,?,?)",
+                (key, v["day"], v["state"], v["source"], actor),
+            )
+    return {"id": key}
+
+
+def forecast(lines, batches, inbound, today):
+    # Consume each free piece once, in PO due order. Past unreceived ETAs need reconfirmation.
+    pools = defaultdict(list)
+    for b in sorted(batches, key=lambda b: b["expiry_date"] or "9999"):
+        if b["warehouse"] and b["free"] > 0 and (not b["expiry_date"] or day(b["expiry_date"]) >= today):
+            pools[b["item_code"], b["warehouse"]].append(["", b["free"], day(b["expiry_date"])])
+    for r in sorted(inbound, key=lambda r: r["day"]):
+        if r["day"] >= today and r["received"] < r["qty"]:
+            pools[r["sku"], r["warehouse"]].append([r["day"], r["qty"] - r["received"], None])
+    out = []
+    for l in lines:
+        if (
+            not l["need"]
+            or l["archived"]
+            or l["status"] in ("cancelled", "paid", "gr_issued", "delivered", "uploaded")
+        ):
+            continue
+        now = soon = late = 0
+        nxt = ""
+        left = l["need"]
+        for slot in pools[l["item_code"], l["warehouse"]]:
+            eta, qty, expiry = slot
+            if not left:
+                break
+            if not qty or expiry and expiry < l["due_date"]:
+                continue
+            take = min(left, qty)
+            slot[1] -= take
+            left -= take
+            if not eta:
+                now += take
+            else:
+                nxt = nxt or eta
+                if eta <= l["due_date"]:
+                    soon += take
+                else:
+                    late += take
+        state = "unassigned" if not l["warehouse"] else "short" if left else "late" if late else "covered"
+        out.append(dict(**l, now=now, soon=soon, gap=left + late, next=nxt, state=state))
+    return out
+
+
+@app.get("/api/follow/overview")
+def overview(request: Request):
+    access(
+        request, "reports_view", "pos_view", "pos_edit", "invoice_edit", "inventory_view", "inventory_edit"
+    )
+    rights = set(request.state.user["permissions"].split(","))
+    full = request.state.user["is_admin"] or "reports_view" in rights
+    today = business_today().isoformat()
+    result = dict(shipments=[], risk=[], inbound=[], batches=[])
+    with db() as c:
+        c.execute("BEGIN")
+        lines, batches = balances(c)
+        if full or rights & {"inventory_view", "inventory_edit"}:
+            incoming = rows(c, "SELECT * FROM inbound")
+            for r in incoming:
+                r["history"] = rows(c, "SELECT * FROM eta WHERE inbound_id=? ORDER BY id DESC", (r["id"],))
+                for k in ("day", "state", "source"):
+                    r[k] = r["history"][0][k]
+            result.update(inbound=incoming, batches=batches)
+            if full or rights & {"pos_view", "pos_edit", "invoice_edit"}:
+                result["risk"] = forecast(lines, batches, incoming, today)
+        if full or rights & {"pos_view", "pos_edit", "invoice_edit"}:
+            gr = matched_gr(c)
+            partial_pos = {l["po_id"] for l in lines if l["remaining"]} & {
+                l["po_id"] for l in lines if l["delivered_qty"]
+            }
+            history = defaultdict(list)
+            for a in rows(
+                c,
+                "SELECT id,invoice,filename,payload FROM appointment WHERE invoice IS NOT NULL ORDER BY sequence DESC",
+            ):
+                history[a["invoice"]].append(
+                    dict(
+                        id=a["id"],
+                        filename=a["filename"],
+                        **{
+                            k: v
+                            for k, v in json.loads(a["payload"]).items()
+                            if k in ("delivery", "destination", "warehouse", "supply")
+                        },
+                    )
+                )
+            lots = defaultdict(list)
+            byid = {l["id"]: l for l in lines}
+            for x in rows(
+                c,
+                "SELECT il.*,b.batch_no batch,b.expiry_date expiry FROM invoice_lines il JOIN batches b ON b.id=il.batch_id",
+            ):
+                l = byid[x["po_line_id"]]
+                lots[x["invoice_id"]].append(
+                    dict(
+                        id=x["id"],
+                        line=l["line_no"],
+                        sku=l["item_code"],
+                        qty=x["quantity"],
+                        batch=x["batch"],
+                        expiry=x["expiry"],
+                        due=l["due_date"],
+                        remaining=l["remaining"],
+                        need=l["need"],
+                    )
+                )
+            parts = defaultdict(list)
+            for receipt in rows(
+                c, "SELECT p.parent,n.* FROM receipt_part p JOIN receipt_note n ON n.invoice=p.invoice"
+            ):
+                parts[receipt["parent"]].append(dict(**receipt, lots=lots[receipt["invoice"]]))
+            for i in rows(
+                c,
+                """SELECT i.id,i.po_id,p.number po,i.asn_number asn,i.asn_date delivery,i.reference_number invoice,
+                i.delivered_at received,i.status,n.note FROM invoices i JOIN pos p ON p.id=i.po_id
+                LEFT JOIN receipt_note n ON n.invoice=i.id WHERE i.status!='cancelled' AND i.asn_number<>'' ORDER BY i.asn_date""",
+            ):
+                h = history[i["id"]]
+                i.update(history=h, parts=parts[i["id"]], lots=lots[i["id"]], changed=len(h) > 1)
+                if i["status"] in ("delivered", "gr_issued", "uploaded", "paid"):
+                    i["state"] = "received"
+                else:
+                    d = day(i["delivery"])
+                    i["state"] = (
+                        "review"
+                        if not d
+                        else (
+                            "today"
+                            if d == today
+                            else "overdue" if d < today else "rescheduled" if i["changed"] else "scheduled"
+                        )
+                    )
+                i.update(partial=i["po_id"] in partial_pos, gr=gr[i["id"]])
+                result["shipments"].append(i)
+    return result

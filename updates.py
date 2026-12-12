@@ -44,7 +44,7 @@ def export_masterlist():
     header=['PO Number','Item Code','Qty','Due Date','Delivery Address','Total Value','Creation Date']
     for sheet in (tender,market):sheet.append(header)
     with db() as c:
-        records=rows(c,'SELECT p.number,p.kind,p.value,p.po_created_at,l.item_code,l.quantity,l.due_date,l.address FROM pos p JOIN po_lines l ON l.po_id=p.id ORDER BY p.number,l.line_no')
+        records=rows(c,'SELECT p.number,p.kind,p.value,p.po_created_at,l.item_code,l.quantity-coalesce(l.cancelled_qty,0) quantity,l.due_date,l.address FROM pos p JOIN po_lines l ON l.po_id=p.id WHERE l.quantity>coalesce(l.cancelled_qty,0) ORDER BY p.number,l.line_no')
     for r in records:
         (market if r['kind']=='marketplace' else tender).append([r['number'],r['item_code'],r['quantity'],r['due_date'],r['address'],r['value'],r['po_created_at']])
     out=io.BytesIO();book.save(out);out.seek(0)
@@ -175,6 +175,9 @@ def reset_all_pos(v:ResetConfirmation,request:Request):
         backup_id=create_backup('Before resetting all POs and work history')
         with db() as c:
             c.execute('BEGIN IMMEDIATE')
+            if c.execute('SELECT 1 FROM appointment WHERE invoice IS NOT NULL UNION ALL SELECT 1 FROM receipt_note LIMIT 1').fetchone():
+                fail('PO reset would break shipment or receipt history.',409)
+            c.execute("DELETE FROM location WHERE kind='line'")
             if c.execute('SELECT 1 FROM po_problems UNION ALL SELECT 1 FROM payment_evidence LIMIT 1').fetchone():
                 fail('PO reset would break links to problem records or payment evidence.',409)
             c.execute('''INSERT OR IGNORE INTO po_document_relinks(po_number,filename,stored_name,sha256,document_type,uploaded_at)
@@ -1340,6 +1343,14 @@ def operations_workbook(region: str = ''):
             ws.column_dimensions[col[0].column_letter].width = min(65, max(14, max(len(str(c.value or '')) for c in col) + 3))
         return ws
 
+    from followup import balances
+    with db() as c:
+        current,_=balances(c)
+        regions={p['id']:p['region'] for p in rows(c,'SELECT id,region FROM pos')}
+    sheet('Due and Region',['PO','Region','Due date','Line','SKU','Ordered (net)','Remaining','Booked','Unbooked','Address'],
+          [(l['number'],regions[l['po_id']],l['due_date'],l['line_no'],l['item_code'],l['quantity']-(l['cancelled_qty'] or 0),
+            l['remaining'],l['reserved'],l['need'],l['address']) for l in current
+           if (not region or regions[l['po_id']]==region) and l['quantity']>(l['cancelled_qty'] or 0)])
     totals = operations['by_item']
     ws = sheet('Pending by item', ['Item', 'Required pieces'], [(r['item_code'], r['quantity']) for r in totals])
     def chart(ws, obj, title, position):

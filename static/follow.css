@@ -183,3 +183,222 @@
     max-width: 100vw;
   }
 }
+.upload-hero:has(+ .asn-inbox) {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  padding: 0;
+  margin: 0;
+}
+.upload-hero:has(+ .asn-inbox) [hidden] {
+  display: none !important;
+}
+.asn-inbox {
+  gap: 14px;
+  --ocean: #1956ba;
+}
+.asn-banner,
+.asn-row header,
+.asn-row footer,
+.asn-tools {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.asn-banner {
+  color: white;
+  background:
+    radial-gradient(
+      circle at 72% 150%,
+      #ffffff0d 32%,
+      transparent 32.2%,
+      transparent 40%,
+      #ffffff0c 40.2%,
+      #ffffff0c 48%,
+      transparent 48.2%
+    ),
+    linear-gradient(116deg, #112e59, #195fb3 62%, #107e8b);
+  padding: 24px 28px;
+  border-radius: 20px;
+  box-shadow: 0 8px 26px #1043841a;
+}
+.asn-banner h3 {
+  color: white;
+  font-size: 25px;
+  margin: 6px 0;
+}
+.asn-banner small {
+  color: #a7eeee;
+  font-weight: 800;
+  letter-spacing: 3px;
+}
+.asn-banner label {
+  color: #123966;
+  cursor: pointer;
+  border-radius: 12px;
+  padding: 15px 20px;
+  background: #fff;
+  box-shadow: 0 5px 12px #0e315a26;
+  position: relative;
+  overflow: hidden;
+}
+.asn-banner input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+  width: 100%;
+  height: 100%;
+}
+.asn-banner label:focus-within {
+  outline: 3px solid #74eee2;
+}
+.asn-tools,
+.asn-row footer {
+  justify-content: flex-start;
+}
+.asn-inbox button {
+  font: inherit;
+  font-weight: 650;
+  font-size: 14px;
+  cursor: pointer;
+  background: var(--surface, #fff);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  padding: 10px 16px;
+  border-radius: 11px;
+  transition: transform 0.18s;
+}
+.asn-inbox button:hover {
+  transform: translateY(-1px);
+  border-color: #4d98ed;
+}
+.asn-inbox button.primary {
+  color: white;
+  border: 0;
+  background: linear-gradient(125deg, #1751b7, #1971c5);
+  box-shadow: 0 4px 10px #16407c21;
+}
+.asn-tools .primary {
+  margin-inline-start: auto;
+}
+.asn-tools .selected {
+  background: #dceaff;
+  color: #154782;
+}
+.asn-row {
+  --tone: #975114;
+  --wash: #fff0d8;
+  border: 1px solid var(--line);
+  background: var(--surface, #fff);
+  border-radius: 17px;
+  box-shadow: 0 5px 15px #12396209;
+  overflow: hidden;
+}
+.asn-row.ready,
+.asn-row.done {
+  --tone: #086949;
+  --wash: #dbf6ea;
+}
+.asn-row.changed,
+.asn-row.duplicate {
+  --tone: #34468b;
+  --wash: #eef0ff;
+}
+.asn-row header {
+  padding: 16px 20px 6px;
+  font-weight: 700;
+}
+.asn-row header a {
+  margin: 0 8px 0 0;
+  font-size: 17px;
+}
+.asn-chip {
+  display: inline-block;
+  background: var(--wash);
+  color: var(--tone);
+  font-size: 13px;
+  padding: 5px 10px;
+  border-radius: 18px;
+}
+.asn-meta {
+  color: var(--sub);
+  padding: 2px 20px 14px;
+  font-size: 14px;
+  line-height: 1.7;
+}
+.asn-line {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  padding: 12px 20px;
+  background: #6c9ee20b;
+  border-block-start: 1px solid var(--line);
+  gap: 10px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+.asn-line small {
+  display: block;
+  color: var(--sub);
+  font-weight: 500;
+  margin: 3px 0;
+}
+.asn-line .dispute,
+.asn-row .remove {
+  color: #b03526;
+  background: #fff2ef;
+}
+.asn-row footer {
+  border-top: 1px solid var(--line);
+  padding: 12px 20px;
+  font-size: 14px;
+}
+.asn-row footer > div {
+  flex: 1 1 230px;
+  line-height: 1.6;
+}
+.asn-old,
+.asn-edit {
+  margin: 10px 18px;
+  padding: 14px;
+  border-radius: 12px;
+  background: #659bea13;
+}
+.asn-edit .ffields {
+  align-items: end;
+}
+@media (max-width: 720px) {
+  .asn-line {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .asn-banner {
+    padding: 18px;
+  }
+  .asn-tools .primary {
+    width: 100%;
+  }
+  .asn-row header a {
+    font-size: 15px;
+  }
+  .asn-row footer > div {
+    flex-basis: 100%;
+  }
+  .asn-edit {
+    margin: 6px;
+  }
+}
+.asn-location {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  background: var(--surface);
+  padding: 14px 20px;
+}
+.asn-location label {
+  display: grid;
+  gap: 4px;
+  max-width: 100%;
+}

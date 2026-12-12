@@ -120,6 +120,23 @@ B{n} 60 25-04-2026 24-04-2099 EA 100%"""
             )
         )
 
+        revision = self.preview(2, days=4)
+        revision["warehouse"] = ""
+        lot = revision["lots"][0]
+        self.assertEqual(lot["manufactured"], "2026-04-25")
+        lot["qty"] = 101
+        self.assertIn("stock", self.inspect(revision)["issues"])
+        lot["qty"] = 90
+        result = self.inspect(revision)
+        self.assertEqual(result["kind"], "revision")
+        self.assertEqual(result["warehouse"], "WH")
+        revision.update(previous=result["previous"], version=result["version"])
+        saved = self.inspect(revision, "revision")["saved"]
+        revised = next(x for x in self.overview()["shipments"] if x["id"] == saved)
+        self.assertEqual(len(revised["history"]), 2)
+        self.assertEqual(revised["lots"][0]["need"], 110)
+        self.assertEqual(self.inspect(self.preview(2))["kind"], "duplicate")
+
     def test_expiry(self):
         v = self.preview(days=1)
         v["lots"][0]["expiry"] = "2099-04-25"

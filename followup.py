@@ -99,7 +99,8 @@ def extract(text):
         lots=[],
         conflicts=[],
     )
-    if r["status"] and r["status"].lower() != "approved":
+    out["status"] = r["status"]
+    if r["status"] and r["status"].lower() not in ("approved", "creation pending"):
         out["conflicts"].append("Status " + r["status"])
     for label in (
         "ASN ID",
@@ -111,6 +112,8 @@ def extract(text):
         "Supply Date",
     ):
         vals = {field(line, label) for line in text.splitlines()} - {""}
+        if label == "ASN ID":
+            vals = {m.group() for val in vals if (m := re.search(r"\d+-\d+-\d+", val))}
         if len(vals) > 1:
             out["conflicts"].append(label)
     if not r["lines"] and any(field(text, k) for k in ("SKU", "Item Code", "Batch Number")):
@@ -122,6 +125,7 @@ def extract(text):
                 qty=qty if qty.isdigit() else "",
                 batch=field(text, "Batch Number"),
                 expiry=day(field(text, "Expiry Date")),
+                manufactured=day(field(text, "MFG Date") or field(text, "Manufacturing Date")),
             )
         )
     for line in r["lines"]:
@@ -135,6 +139,7 @@ def extract(text):
                     batch=b.get("batch", ""),
                     qty=b.get("quantity", ""),
                     expiry=day(b.get("expires")),
+                    manufactured=day(b.get("manufactured")),
                 )
             )
     return out
@@ -217,6 +222,23 @@ def evaluate(c, v, doc):
     if json.loads(doc["payload"]).get("conflicts") and not v.get("verified"):
         errors.append("conflict")
     lines, batches = balances(c)
+    indexed = {(x["item_code"], x["batch_no"]): x for x in batches}
+    stock = [indexed.get((x.get("sku"), x.get("batch"))) or {} for x in v["lots"]]
+    locations = {b.get("warehouse") for b in stock}
+    if not v["warehouse"] and len(locations) == 1 and None not in locations:
+        v["warehouse"] = locations.pop()
+        if v["warehouse"]:
+            errors.remove("warehouse")
+    v["checks"] = [
+        dict(
+            batch_id=b.get("id"),
+            warehouse=b.get("warehouse"),
+            expiry=b.get("expiry_date"),
+            manufactured=b.get("mfg_date"),
+            free=b.get("free"),
+        )
+        for b in stock
+    ]
     allocations = []
     used = defaultdict(int)
     demand = defaultdict(int)
@@ -253,6 +275,12 @@ def evaluate(c, v, doc):
             or x["expiry"] < v.get("delivery", "")
         ):
             errors.append("expiry")
+        if x.get("manufactured") and (
+            not day(x["manufactured"])
+            or (b["mfg_date"] and day(b["mfg_date"]) != x["manufactured"])
+            or x["manufactured"] >= x["expiry"]
+        ):
+            errors.append("manufactured")
         q = int(x["qty"])
         used[b["id"]] += q
         demand[l["id"]] += q
@@ -279,34 +307,54 @@ def evaluate(c, v, doc):
                 "SELECT po_line_id,batch_id,quantity FROM invoice_lines WHERE invoice_id=?", (same[0]["id"],)
             )
         )
-        if actual != sorted((x["po_line_id"], x["batch_id"], x["quantity"]) for x in allocations):
-            return dict(kind="review", issues=["conflict"])
         i = same[0]
         old = json.loads(i["payload"] or "{}")
         if (
             len(same) != 1
             or not old
             or any(old[k] != v[k] for k in ("po", "destination", "invoice", "warehouse"))
-            or signature(old) != signature(v)
         ):
             return dict(kind="review", issues=["conflict"])
-        if i["asn_date"] == v["delivery"]:
+
+        def identity(record):
+            return (
+                signature(record),
+                sorted((x["batch"], x.get("manufactured", "")) for x in record["lots"]),
+                record["delivery"],
+            )
+
+        if identity(old) == identity(v):
             return dict(kind="duplicate", issues=["identical"])
-        if any(b["free"] < 0 for b in batches if b["id"] in used):
-            return dict(kind="review", issues=["stock"])
+        history = rows(
+            c, "SELECT sequence,payload FROM appointment WHERE invoice=? ORDER BY sequence DESC", (i["id"],)
+        )
         if (
             i["status"] != "booked"
-            or any(
-                json.loads(a[0])["delivery"] == v["delivery"]
-                for a in c.execute("SELECT payload FROM appointment WHERE invoice=?", (i["id"],))
-            )
-            or c.execute(
-                "SELECT 1 FROM appointment WHERE invoice=? AND digest=?", (i["id"], doc["digest"])
-            ).fetchone()
+            or any(identity(json.loads(h["payload"])) == identity(v) for h in history)
+            or c.execute("SELECT 1 FROM receipt_part WHERE parent=?", (i["id"],)).fetchone()
         ):
             return dict(kind="review", issues=["history"])
+        if {x[0] for x in actual} != {x["po_line_id"] for x in allocations}:
+            return dict(kind="review", issues=["conflict"])
+        for line, batch, q in actual:
+            used[batch] -= q
+            demand[line] -= q
+        if any(used[b["id"]] > b["free"] for b in batches if b["id"] in used):
+            errors.append("stock")
+        if any(demand[l["id"]] > l["need"] for l in lines if l["id"] in demand):
+            errors.append("balance")
+        if errors:
+            return dict(kind="review", issues=errors)
+        moved = identity(old)[:2] == identity(v)[:2]
         return dict(
-            kind="rescheduled", issues=["dateOnly"], previous=i["asn_date"], invoice_id=i["id"], po_id=po
+            kind="rescheduled" if moved else "revision",
+            issues=["dateOnly" if moved else "revision"],
+            previous=i["asn_date"],
+            version=history[0]["sequence"],
+            before=old["lots"],
+            invoice_id=i["id"],
+            po_id=po,
+            allocations=allocations,
         )
     for i in candidates:
         if i["payload"]:
@@ -360,7 +408,7 @@ def inspect(key: int, v: dict, request: Request, confirm: str = ""):
         if not isinstance(v.get("lots"), list) or not all(isinstance(x, dict) for x in v["lots"]):
             raise HTTPException(422, "lots")
         for lot in v["lots"]:
-            for k in ("sku", "line", "batch", "expiry"):
+            for k in ("sku", "line", "batch", "expiry", "manufactured"):
                 check(isinstance(lot.get(k, ""), str), k)
                 lot[k] = lot.get(k, "").strip()
         # Only persisted review fields form the immutable shipment history.
@@ -377,17 +425,27 @@ def inspect(key: int, v: dict, request: Request, confirm: str = ""):
                 "lots",
                 "verified",
                 "previous",
+                "version",
             )
             if k in v
         }
         result = evaluate(c, v, doc)
         if not confirm:
-            return result
-        check(confirm == result["kind"] and confirm in ("new", "partial", "rescheduled"), "conflict")
+            return dict(**result, warehouse=v["warehouse"], checks=v["checks"])
+        check(
+            confirm == result["kind"] and confirm in ("new", "partial", "rescheduled", "revision"), "conflict"
+        )
         po = result["po_id"]
-        if confirm == "rescheduled":
+        if confirm in ("rescheduled", "revision"):
             iid = result["invoice_id"]
             check(v.get("previous") == result["previous"], "conflict")
+            if confirm == "revision":
+                check(v.get("version") == result["version"], "conflict")
+                c.execute("DELETE FROM invoice_lines WHERE invoice_id=?", (iid,))
+                c.executemany(
+                    "INSERT INTO invoice_lines(invoice_id,po_line_id,batch_id,quantity) VALUES(?,?,?,?)",
+                    [(iid, x["po_line_id"], x["batch_id"], x["quantity"]) for x in result["allocations"]],
+                )
             c.execute("UPDATE invoices SET asn_date=? WHERE id=?", (v["delivery"], iid))
             c.execute(
                 "UPDATE tasks SET planned_delivery_date=?,asn_date=? WHERE shipment_invoice_id=?",

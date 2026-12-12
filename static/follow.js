@@ -164,13 +164,8 @@
       can('invoice_edit')
     ) {
       filter = 'all';
-      go('shipments');
-      read({
-        files: [record.file],
-        get isConnected() {
-          return view === 'shipments';
-        },
-      });
+      setUploadMode('asn');
+      read({ files: [record.file] });
       return;
     }
     return priorReview();
@@ -243,8 +238,7 @@
         );
       });
     }
-    const link =
-      view === 'imports' && can('invoice_edit') ? 'shipments' : view === 'inventory' ? 'incoming' : '';
+    const link = view === 'inventory' ? 'incoming' : '';
     if (link && nav().some((x) => x[0] === link))
       document
         .querySelector('.page-title')
@@ -410,13 +404,7 @@
   function shipments(d) {
     const s = subset(d, filter);
     return (
-      (can('invoice_edit')
-        ? '<label class="fdrop">' +
-          t('upload') +
-          '<input type="file" accept=".pdf" multiple onchange="follow.read(this)"></label><div id="fq">' +
-          review() +
-          '</div>'
-        : '') +
+      (can('invoice_edit') ? '<div>' + btn(t('upload'), 'follow.inbox()', 'primary') + '</div>' : '') +
       tabs(
         ['all', 'today', 'overdue', 'changed', 'scheduled', 'partialReceipt', 'received', 'review'],
         filter,
@@ -426,112 +414,277 @@
       (!s.length ? t('empty') : '')
     );
   }
-  function review() {
-    if (!queue.length) return '';
+  const say = (en, arabic) => (ar() ? arabic : en);
+  let busy = false,
+    editing = -1,
+    exceptions = false;
+  const repeated = (s) =>
+    queue.some(
+      (other) =>
+        other !== s && other.asn && other.asn === s.asn && !other.saved && other.result?.kind !== 'duplicate',
+    );
+  const ready = (s) => ['new', 'partial'].includes(s.result?.kind) && !s.saved && !s.error;
+  const changed = (s) => ['rescheduled', 'revision'].includes(s.result?.kind);
+  const action = (title, fn, style = '') =>
+    '<button type="button" class="' +
+    style +
+    '" onclick="follow.' +
+    fn +
+    '" ' +
+    (busy ? 'disabled' : '') +
+    '>' +
+    esc(title) +
+    '</button>';
+  const labelsMore = {
+    revision: 'تعديل الشحنة|Shipment revision',
+    manufactured: 'الإنتاج|Mfg date',
+    warehouse: 'تحقق من مستودع الدفعة|Check batch warehouse',
+    expiry: 'تحقق من الصلاحية|Check expiry',
+    line: 'تحقق من بند الأمر|Check PO line',
+    batch: 'تحقق من الدفعة|Check batch',
+    conflict: 'تعارض يحتاج مراجعة|Conflicting shipment data',
+  };
+  const reason = (k) => labelsMore[k]?.split('|')[ar() ? 0 : 1] || t(k);
+  const lotText = (lots) =>
+    lots
+      .map((x) => [x.sku, x.batch, x.qty, x.manufactured, x.expiry].filter(Boolean).map(b).join(' · '))
+      .join('<br>');
+  function editor(s, i) {
     return (
-      grid(
-        asnCols,
-        queue.filter((x) => !x.error).flatMap((x) => lotRows(x)),
-      ) +
-      queue
-        .map((s, i) => {
-          if (s.error) return '<p>' + b(s.name) + ' ' + esc(t(s.error)) + '</p>';
-          const r = s.result || {},
-            ok = ['new', 'partial', 'rescheduled'].includes(r.kind);
-          return (
-            '<details class="fbox" ' +
-            (queue.length === 1 && !s.saved ? 'open' : '') +
-            '><summary>' +
-            b(s.asn || s.name) +
-            ' ' +
-            b(s.po) +
-            ' ' +
-            tag(s.saved ? 'saved' : r.kind || 'review') +
-            '</summary><a href="/api/follow/file/' +
-            s.id +
-            '" target="_blank">' +
-            b(s.name) +
-            ' ↗</a> ' +
-            tag(s.saved ? 'saved' : r.kind || 'review') +
-            (s.saved
-              ? ''
-              : '<form data-review="' +
-                i +
-                '"><div class="ffields">' +
-                ['asn', 'po', 'invoice', 'destination', 'warehouse', 'delivery', 'supply']
-                  .map((k) =>
-                    input(k, s[k], ['delivery', 'supply'].includes(k) ? 'date' : 'text', k !== 'supply'),
-                  )
-                  .join('') +
-                '</div>' +
-                s.lots
-                  .map(
-                    (x, j) =>
-                      '<div class="ffields" data-lot>' +
-                      ['line', 'sku', 'qty', 'batch', 'expiry']
-                        .map((k) =>
-                          input(
-                            k,
-                            x[k],
-                            k === 'qty' ? 'number' : k === 'expiry' ? 'date' : 'text',
-                            k !== 'line',
-                          ),
-                        )
-                        .join('') +
-                      btn('×', 'follow.lot(' + i + ',' + j + ')') +
-                      '</div>',
-                  )
-                  .join('') +
-                btn('add', 'follow.lot(' + i + ')') +
-                (s.conflicts.length
-                  ? '<label>' +
-                    b(s.conflicts.join(', ')) +
-                    '<input name="verified" type="checkbox" required ' +
-                    (s.verified ? 'checked' : '') +
-                    '>' +
-                    t('verify') +
-                    '</label>'
-                  : '') +
-                '<div class="fresult">' +
-                (r.issues || [])
-                  .map((k) =>
-                    r.kind === 'review' &&
-                    [
-                      'batch',
-                      'expiry',
-                      'warehouse',
-                      'invoice',
-                      'line',
-                      'po',
-                      'sku',
-                      'qty',
-                      'delivery',
-                      'destination',
-                      'asn',
-                    ].includes(k)
-                      ? '<span class="ftag fwarn">' +
-                        t(k) +
-                        ' · ' +
-                        (ar() ? 'مفقود أو غير مطابق' : 'Missing or mismatched') +
-                        '</span>'
-                      : tag(k),
-                  )
-                  .join(' ') +
-                (r.previous ? b(r.previous) + ' → ' + b(s.delivery) : '') +
-                '</div>' +
-                btn('check') +
-                (ok
-                  ? '<button class="primary" name="confirm">' +
-                    t(r.previous ? 'move' : 'confirm') +
-                    '</button>'
-                  : '') +
-                '</form>') +
-            '</details>'
-          );
-        })
-        .join('')
+      '<form data-review="' +
+      i +
+      '" class="asn-edit"><div class="ffields">' +
+      ['asn', 'po', 'invoice', 'destination', 'warehouse', 'delivery', 'supply']
+        .map((k) => input(k, s[k], ['delivery', 'supply'].includes(k) ? 'date' : 'text', false))
+        .join('') +
+      '</div>' +
+      s.lots
+        .map(
+          (x, j) =>
+            '<div class="ffields" data-lot>' +
+            ['line', 'sku', 'qty', 'batch', 'manufactured', 'expiry']
+              .map((k) =>
+                input(
+                  k,
+                  x[k],
+                  k === 'qty' ? 'number' : ['expiry', 'manufactured'].includes(k) ? 'date' : 'text',
+                  false,
+                  k === 'manufactured' ? reason(k) : k,
+                ),
+              )
+              .join('') +
+            action(say('Remove line', 'حذف البند'), 'lot(' + i + ',' + j + ')', 'remove') +
+            '</div>',
+        )
+        .join('') +
+      action(say('+ Item', '+ صنف'), 'lot(' + i + ')') +
+      (s.conflicts?.length
+        ? '<label><input type="checkbox" name="verified" ' +
+          (s.verified ? 'checked' : '') +
+          '>' +
+          t('verify') +
+          '</label>'
+        : '') +
+      '<button class="primary">' +
+      t('check') +
+      '</button></form>'
     );
   }
+  function card(s, i) {
+    if (!s.id) return '<article>' + b(s.name) + ' · ' + b(t(s.error)) + '</article>';
+    const r = s.result || {},
+      issues = r.issues || [],
+      ok = ready(s),
+      change = changed(s),
+      duplicate = r.kind === 'duplicate';
+    const style = s.saved ? 'done' : ok ? 'ready' : change ? 'changed' : duplicate ? 'duplicate' : 'blocked';
+    const title = s.saved
+      ? say('Approved', 'تم الاعتماد')
+      : ok
+        ? say('Ready', 'جاهز')
+        : reason(r.kind || 'review');
+    const rows = s.lots
+      .map((x, j) => {
+        if (!Object.values(x).some(Boolean)) return '';
+        const stock = r.checks?.[j] || {};
+        const date = (k) =>
+          b(x[k] || '—') +
+          (stock[k] && stock[k] !== x[k]
+            ? '<small class="dispute">' + t('inventoryLabel') + ' ' + b(stock[k]) + '</small>'
+            : '');
+        return (
+          '<div class="asn-line">' +
+          [
+            b(x.sku) + '<small>' + t('line') + ' ' + b(x.line) + '</small>',
+            b(x.qty ? Number(x.qty).toLocaleString('en-US') : '—'),
+            b(x.batch),
+            date('manufactured'),
+            date('expiry'),
+          ]
+            .map(
+              (val, n) =>
+                '<div><small>' +
+                [t('sku'), t('qty'), t('batch'), reason('manufactured'), t('expiry')][n] +
+                '</small>' +
+                val +
+                '</div>',
+            )
+            .join('') +
+          '</div>'
+        );
+      })
+      .join('');
+    const missing = issues.includes('warehouse') && r.checks?.some((x) => x.batch_id && !x.warehouse);
+    const setup =
+      missing && can('inventory_edit')
+        ? r.checks
+            .map((x, j) =>
+              x.batch_id && !x.warehouse
+                ? '<form class="asn-location" data-post="follow/stock/location" data-kind="batch" data-id="' +
+                  x.batch_id +
+                  '"><strong>' +
+                  b(s.lots[j].sku) +
+                  ' · ' +
+                  b(s.lots[j].batch) +
+                  '</strong>' +
+                  input('warehouse') +
+                  '<button class="primary">' +
+                  say('Assign warehouse', 'ربط المستودع') +
+                  '</button></form>'
+                : '',
+            )
+            .join('')
+        : '';
+    const detail =
+      ok && repeated(s)
+        ? say(
+            'Multiple files for this ASN. Approve the correct file individually.',
+            'عدة ملفات لنفس الإشعار. اعتمد الملف الصحيح منفردًا.',
+          )
+        : issues
+            .map((k) =>
+              k === 'warehouse' && missing
+                ? say('This batch needs a warehouse in inventory.', 'يجب تحديد مستودع الدفعة في المخزون.')
+                : reason(k),
+            )
+            .map(esc)
+            .join(' · ');
+    return (
+      '<article class="asn-row ' +
+      style +
+      '"><header><div><a href="/api/follow/file/' +
+      s.id +
+      '" target="_blank" rel="noopener">ASN ' +
+      b(s.asn || s.name) +
+      ' ↗</a> <span class="asn-chip">' +
+      title +
+      '</span></div><div>' +
+      b(s.destination) +
+      ' · ' +
+      b(s.delivery) +
+      '</div></header>' +
+      '<div class="asn-meta">PO ' +
+      b(s.po) +
+      ' · ' +
+      t('invoice') +
+      ' ' +
+      b(s.invoice) +
+      ' · ' +
+      t('warehouse') +
+      ' ' +
+      b(s.warehouse || '—') +
+      (s.status ? ' · ASN ' + b(s.status) : '') +
+      '</div>' +
+      rows +
+      setup +
+      (change
+        ? '<div class="asn-old">' +
+          say('Current booking', 'الحجز الحالي') +
+          ' · ' +
+          b(r.previous) +
+          '<br>' +
+          lotText(r.before) +
+          '</div>'
+        : '') +
+      '<footer><div>' +
+      (s.saved ? tag('saved') : s.error ? b(t(s.error)) : detail) +
+      (s.conflicts?.length && !s.verified ? ' · ' + b(s.conflicts.join(', ')) : '') +
+      '</div>' +
+      (!s.saved && !duplicate
+        ? action(editing === i ? say('Close', 'إغلاق') : say('Edit', 'تعديل'), 'edit(' + i + ')') +
+          (ok || change
+            ? action(
+                change ? say('Approve revision', 'اعتماد التعديل') : say('Approve ASN', 'اعتماد الإشعار'),
+                'approve(' + i + ')',
+                'primary',
+              )
+            : action(say('Recheck', 'إعادة الفحص'), 'recheck(' + i + ')'))
+        : '') +
+      '</footer>' +
+      (editing === i ? editor(s, i) : '') +
+      '</article>'
+    );
+  }
+  labels.inventoryLabel = 'المخزون|Stock';
+  function review() {
+    const valid = queue.filter((x) => ready(x) && !repeated(x)).length;
+    const pending = queue.filter((x) => !x.saved && !ready(x) && x.result?.kind !== 'duplicate').length;
+    return (
+      '<div class="asn-banner"><div><small>SIAL &nbsp; / &nbsp; ASN</small><h3>' +
+      say('Shipment approvals', 'اعتماد الشحنات') +
+      '</h3>' +
+      (busy
+        ? t('wait')
+        : say('One approval per ASN, including all its items.', 'اعتماد واحد لكل إشعار يشمل جميع أصنافه.')) +
+      '</div><label>＋ ' +
+      say('Choose ASN PDFs', 'اختيار ملفات الإشعارات') +
+      '<input type="file" multiple accept=".pdf" onchange="follow.read(this)" ' +
+      (busy ? 'disabled' : '') +
+      '></label></div>' +
+      (queue.length
+        ? '<div class="asn-tools">' +
+          action(t('all') + ' · ' + queue.length, 'only(false)', !exceptions ? 'selected' : '') +
+          action(t('review') + ' · ' + pending, 'only(true)', exceptions ? 'selected' : '') +
+          (valid
+            ? action(say('Approve all ready', 'اعتماد كل الجاهز') + ' · ' + valid, 'approve(-1)', 'primary')
+            : '') +
+          '</div>' +
+          queue
+            .map((s, i) =>
+              exceptions && (s.saved || ready(s) || s.result?.kind === 'duplicate') ? '' : card(s, i),
+            )
+            .join('')
+        : '')
+    );
+  }
+  const draw = () => {
+    const el = document.querySelector('#fq');
+    if (el) el.innerHTML = review();
+  };
+  const baseImports = importsView;
+  importsView = function () {
+    baseImports();
+    if (!can('invoice_edit')) return;
+    const hero = document.querySelector('.upload-hero'),
+      tabs = hero?.querySelector('.upload-mode-switch');
+    if (!tabs) return;
+    tabs.insertAdjacentHTML(
+      'afterbegin',
+      '<button class="' +
+        (uploadMode === 'asn' ? 'active' : '') +
+        '" onclick="setUploadMode(\'asn\')"><i data-lucide="truck"></i>' +
+        say('ASN approvals', 'اعتماد الإشعارات') +
+        '</button>',
+    );
+    if (uploadMode === 'asn') {
+      for (const node of hero.children) if (node !== tabs) node.hidden = true;
+      hero.after(
+        Object.assign(document.createElement('section'), { id: 'fq', className: 'follow asn-inbox' }),
+      );
+      draw();
+    }
+    window.lucide?.createIcons();
+  };
   function sync(form) {
     const s = queue[form.dataset.review];
     for (const el of form.querySelectorAll('.ffields:first-child input')) s[el.name] = el.value.trim();
@@ -542,47 +695,96 @@
     return s;
   }
   document.addEventListener('input', (e) => {
-    const f = e.target.closest('form[data-review]');
-    if (!f) return;
-    const s = sync(f);
+    const form = e.target.closest('form[data-review]');
+    if (!form) return;
+    const s = sync(form);
     delete s.result;
-    f.querySelector('[name=confirm]')?.remove();
-    f.querySelector('.fresult').textContent = '';
+    form.closest('article').querySelector('footer .primary')?.remove();
+    document.querySelector('.asn-tools .primary')?.remove();
   });
-  const draw = () => {
-    const el = document.querySelector('#fq');
-    if (el) {
-      const opened = [...el.querySelectorAll('details[open] form')].map((f) => f.dataset.review);
-      el.innerHTML = review();
-      for (const id of opened) {
-        const target = el.querySelector('[data-review="' + id + '"]');
-        if (target) target.closest('details').open = true;
+  async function checkRow(s, approve = false) {
+    delete s.error;
+    const old = s.result;
+    try {
+      const r = await api('follow/check/' + s.id + (approve ? '?confirm=' + old.kind : ''), 'POST', {
+        ...s,
+        previous: old?.previous,
+        version: old?.version,
+      });
+      if (r.saved) s.saved = r.saved;
+      else {
+        s.result = r;
+        if (!s.warehouse && r.warehouse) s.warehouse = r.warehouse;
       }
+    } catch (e) {
+      if (approve) await checkRow(s);
+      s.error = e.message;
     }
-  };
-  async function read(el) {
-    queue = [];
-    el.disabled = true;
-    const host = document.querySelector('#fq');
-    if (host) host.textContent = t('wait');
-    for (const file of el.files) {
-      const body = new FormData();
-      body.append('file', file);
-      try {
-        const { others, ...first } = await api('follow/read', 'POST', body);
-        if (!el.isConnected) return;
-        for (const s of [first, ...others]) {
-          if (!s.lots.length) s.lots.push({});
-          s.name = file.name;
-          s.result = await api('follow/check/' + s.id, 'POST', s);
-          queue.push(s);
-        }
-      } catch (e) {
-        queue.push({ error: e.message, name: file.name });
-      }
+  }
+  async function approve(index) {
+    if (busy) return;
+    const list = index < 0 ? queue.filter((x) => ready(x) && !repeated(x)) : [queue[index]];
+    if (
+      !list.length ||
+      !confirm(say('Approve and reserve stock for ', 'اعتماد وحجز المخزون لعدد ') + list.length + ' ASN?')
+    )
+      return;
+    busy = true;
+    editing = -1;
+    draw();
+    try {
+      for (const s of list) await checkRow(s, true);
+      for (const s of queue) if (s.id && !s.saved && !s.error) await checkRow(s);
+      scheduleRows = null;
+      await refresh();
+    } finally {
+      busy = false;
       draw();
     }
-    el.disabled = false;
+  }
+  async function recheck(i) {
+    if (busy) return;
+    const s = queue[i];
+    s.lots = s.lots.filter((x) => Object.values(x).some(Boolean));
+    if (!s.lots.length) s.lots.push({});
+    busy = true;
+    editing = -1;
+    draw();
+    await checkRow(s);
+    busy = false;
+    draw();
+  }
+  async function read(el) {
+    if (busy) return;
+    const files = [...el.files];
+    if (!files.length) return;
+    busy = true;
+    editing = -1;
+    exceptions = false;
+    queue = [];
+    draw();
+    const target = queue;
+    try {
+      for (const file of files) {
+        const body = new FormData();
+        body.append('file', file);
+        try {
+          const { others, ...first } = await api('follow/read', 'POST', body);
+          for (const s of [first, ...others]) {
+            if (!s.lots.length) s.lots.push({});
+            s.name = file.name;
+            await checkRow(s);
+            target.push(s);
+          }
+        } catch (e) {
+          target.push({ name: file.name, error: e.message });
+        }
+        draw();
+      }
+    } finally {
+      busy = false;
+      draw();
+    }
   }
   const etaFields = () =>
     input('day', '', 'date', false) +
@@ -696,19 +898,8 @@
     f.dataset.busy = '1';
     try {
       if (f.hasAttribute('data-review')) {
-        const s = sync(f),
-          confirm = e.submitter?.name === 'confirm' ? s.result.kind : '';
-        const r = await api('follow/check/' + s.id + '?confirm=' + confirm, 'POST', {
-          ...s,
-          previous: s.result?.previous,
-        });
-        s.result = r;
-        s.saved = r.saved;
-        draw();
-        if (r.saved) {
-          scheduleRows = null;
-          await refresh();
-        }
+        sync(f);
+        await recheck(+f.dataset.review);
         return;
       }
       const fd = new FormData(f),
@@ -722,10 +913,19 @@
             .filter(([k]) => k.startsWith('take'))
             .map(([k, x]) => [k.slice(4), +x]),
         );
-      await api(path, "POST", v);
+      if (
+        f.matches('.asn-location') &&
+        !confirm(say('Save this warehouse in inventory? ', 'حفظ المستودع في المخزون؟ ') + v.warehouse)
+      )
+        return;
+      await api(path, 'POST', v);
+      if (f.matches('.asn-location')) {
+        for (const row of queue) if (row.id && !row.saved && row.result) await checkRow(row);
+        draw();
+      }
       toast(t('saved'));
-        scheduleRows = null;
-        await refresh();
+      scheduleRows = null;
+      await refresh();
     } catch (err) {
       toast(t(err.message));
     } finally {
@@ -742,6 +942,20 @@
       render();
     },
     read,
+    inbox() {
+      uploadMode = 'asn';
+      go('imports');
+    },
+    only(x) {
+      exceptions = x;
+      draw();
+    },
+    edit(i) {
+      editing = editing === i ? -1 : i;
+      draw();
+    },
+    approve,
+    recheck,
     lot(i, j) {
       if (j === undefined) queue[i].lots.push({});
       else queue[i].lots.splice(j, 1);

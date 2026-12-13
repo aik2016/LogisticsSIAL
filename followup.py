@@ -209,10 +209,13 @@ def signature(v):
 
 
 def valid_pair(mfg, expiry):
-    if not day(mfg) or not day(expiry) or day(mfg) >= day(expiry) or day(expiry) == "9999-12-31":
+    try:
+        made = date.fromisoformat(day(mfg))
+        # Clamp 29 February to the last day of February before subtracting a day.
+        anniversary = made.replace(year=made.year + 5, day=28 if (made.month, made.day) == (2, 29) else made.day)
+        return day(expiry) == (anniversary - timedelta(days=1)).isoformat()
+    except ValueError:
         return False
-    anniversary = date.fromisoformat(day(expiry)) + timedelta(days=1)
-    return anniversary.isoformat()[5:] == day(mfg)[5:]
 
 
 def reversal(lot, batch):
@@ -315,7 +318,9 @@ def evaluate(c, v, doc):
             errors.append("batch")
             continue
         mfg = x.get("manufactured") or b["mfg_date"]
-        if mfg and x.get("expiry") and not valid_pair(mfg, x["expiry"]):
+        if not mfg:
+            errors.append("manufactured")
+        elif x.get("expiry") and not valid_pair(mfg, x["expiry"]):
             errors.append("anniversary")
         if (
             not day(x.get("expiry"))

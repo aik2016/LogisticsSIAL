@@ -29,7 +29,7 @@ class FollowTest(unittest.TestCase):
                 sku = "RIM-" + str(800 + n)
                 c.execute("INSERT INTO items(code) VALUES(?)", (sku,))
                 bid = c.execute(
-                    "INSERT INTO batches(item_code,batch_no,expiry_date,quantity) VALUES(?,?,'2099-04-24',100)",
+                    "INSERT INTO batches(item_code,batch_no,expiry_date,quantity) VALUES(?,?,'2031-04-24',100)",
                     (sku, f"B{n}"),
                 ).lastrowid
                 lid = c.execute(
@@ -56,7 +56,7 @@ Warehouse: WH
 Delivery Date: {d}
 RIM-80{n}
 0000{n} x x x 01-02-2027 200 0 200
-B{n} 60 25-04-2026 24-04-2099 EA 100%"""
+B{n} 60 25-04-2026 24-04-2031 EA 100%"""
         with patch("followup.extract_text", return_value=text):
             return self.client.post(
                 "/api/follow/read", files={"file": ("sample.pdf", b"%PDF-" + text.encode())}
@@ -171,13 +171,24 @@ B3 10 10-01-2025 09-01-2030 EA 100%"""
         from followup import valid_pair
 
         self.assertTrue(valid_pair("2026-07-13", "2031-07-12"))
-        self.assertTrue(valid_pair("2025-01-01", "2027-12-31"))
-        self.assertTrue(valid_pair("2025-03-01", "2028-02-29"))
+        self.assertTrue(valid_pair("2025-01-01", "2029-12-31"))
+        self.assertTrue(valid_pair("2023-03-01", "2028-02-29"))
         self.assertFalse(valid_pair("2026-07-13", "2031-12-07"))
+
+        self.assertTrue(valid_pair("2024-02-29", "2029-02-27"))
+        self.assertFalse(valid_pair("2026-07-13", "2030-07-12"))
+        self.assertFalse(valid_pair("2026-07-13", "2032-07-12"))
+
+    def test_shelf_life_blocks_approval(self):
+        v = self.preview(days=1)
+        v["lots"][0]["manufactured"] = "2025-04-25"
+        self.assertIn("anniversary", self.inspect(v)["issues"])
+        v["lots"][0]["manufactured"] = ""
+        self.assertIn("manufactured", self.inspect(v)["issues"])
 
     def test_expiry(self):
         v = self.preview(days=1)
-        v["lots"][0]["expiry"] = "2099-04-25"
+        v["lots"][0]["expiry"] = "2031-04-25"
         self.assertIn("expiry", self.inspect(v)["issues"])
 
     def test_incoming(self):

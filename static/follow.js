@@ -428,7 +428,7 @@
     '</button>';
   const labelsMore = {
     anniversary:
-      'تحقق من الصلاحية قبل ذكرى الإنتاج بيوم واحد|Expiry must fall one day before the manufacturing anniversary',
+      "الصلاحية تساوي تاريخ الإنتاج مضافًا إليه خمس سنوات ناقص يوم واحد|Expiry must be five years after manufacture minus one day",
     revision: 'تعديل الشحنة|Shipment revision',
     manufactured: 'الإنتاج|Mfg date',
     warehouse: 'تحقق من مستودع الدفعة|Check batch warehouse',

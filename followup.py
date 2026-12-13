@@ -2,7 +2,7 @@
 
 import json, re, hashlib, secrets
 from collections import defaultdict
-from datetime import datetime, date, timedelta
+from batch_dates import day, valid_pair, repair_inventory
 from starlette.concurrency import run_in_threadpool
 from fastapi import Request, UploadFile, HTTPException, Response
 from app import (
@@ -35,6 +35,9 @@ with db() as c:
     CREATE TABLE IF NOT EXISTS arrival(id INTEGER PRIMARY KEY,inbound_id INTEGER REFERENCES inbound(id),batch INTEGER REFERENCES batches(id),qty INTEGER,actor TEXT,created TEXT DEFAULT CURRENT_TIMESTAMP);
     """)
 
+    c.execute("BEGIN IMMEDIATE")
+    repair_inventory(c)
+
 
 def check(ok, reason="review"):
     if not ok:
@@ -46,15 +49,6 @@ def access(request, *rights):
     if not u["is_admin"] and not set(u["permissions"].split(",")).intersection(rights):
         raise HTTPException(403, "Forbidden")
     return u["username"]
-
-
-def day(s):
-    for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%d.%m.%Y"):
-        try:
-            return datetime.strptime(str(s), fmt).date().isoformat()
-        except ValueError:
-            pass
-    return ""
 
 
 def documents(text):
@@ -206,16 +200,6 @@ def signature(v):
     return sorted(
         (x["line"].lstrip("0"), x["sku"], x["batch"], x["expiry"], int(x["qty"])) for x in v["lots"]
     )
-
-
-def valid_pair(mfg, expiry):
-    try:
-        made = date.fromisoformat(day(mfg))
-        # Clamp 29 February to the last day of February before subtracting a day.
-        anniversary = made.replace(year=made.year + 5, day=28 if (made.month, made.day) == (2, 29) else made.day)
-        return day(expiry) == (anniversary - timedelta(days=1)).isoformat()
-    except ValueError:
-        return False
 
 
 def reversal(lot, batch):

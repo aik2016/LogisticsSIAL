@@ -1,4 +1,5 @@
 """Operational additions. Uploaded files are data and remain outside the public source tree."""
+from batch_dates import repair_inventory
 import hashlib
 import io
 import json
@@ -832,6 +833,7 @@ async def stock_apply(file:UploadFile=File(...),fingerprint:str=Form(...)):
             c.execute('''INSERT INTO batches(item_code,batch_no,mfg_date,expiry_date,quantity) VALUES(?,?,?,?,?)
               ON CONFLICT(item_code,batch_no) DO UPDATE SET mfg_date=excluded.mfg_date,expiry_date=excluded.expiry_date,quantity=excluded.quantity''',(code,r['batch_no'],r['mfg_date'],r['expiry_date'],r['quantity']))
             c.execute('INSERT INTO source_rows(source_name,sheet,row_number,row_json) VALUES(?,?,?,?)',(source,r.get('sheet','Stock'),r['row'],json.dumps(r)))
+        repair_inventory(c)
     return {'already_imported':False,'rows':len(records),'backup_id':backup_id}
 
 REGION_SHEETS={'RUH':'Riyadh','North':'North','East':'East','West':'West','Qassim':'Qassim','Med':'Madinah','South':'South'}
@@ -1417,6 +1419,7 @@ async def sync_inventory(request:Request,file:UploadFile=File(...),counted_at:da
                 pack=250 if code=='CTND-200' else 100 if code.startswith('RIMZP-') else 200 if code.startswith(('RIM-','RIB-')) else 1
                 c.execute('INSERT OR IGNORE INTO items(code,pcs_per_box,boxes_per_pallet) VALUES(?,?,?)',(code,pack,pallet_size(code)))
                 bid=c.execute('INSERT INTO batches(item_code,batch_no,mfg_date,expiry_date,quantity) VALUES(?,?,?,?,0)',(code,batch,r['mfg_date'],r['expiry_date'])).lastrowid
+                repair_inventory(c, bid)
                 delta=r['quantity']
             if delta:
                 c.execute('UPDATE batches SET quantity=quantity+? WHERE id=?',(delta,bid))

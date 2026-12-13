@@ -14,12 +14,14 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from batch_dates import repair_inventory, valid_pair
 
 ROOT = Path(__file__).parent
 DB = Path(os.getenv('LOGISTICS_DB', ROOT / 'logistics.db'))
 app = FastAPI(title='Logistics Control')
 app.mount('/static', StaticFiles(directory=ROOT / 'static'), name='static')
 SAUDI_TZ = ZoneInfo('Asia/Riyadh')
+
 
 
 def business_today():
@@ -261,7 +263,7 @@ class Task(BaseModel):
     details: str = ''
 
 
-RELEASE='20261213-asn.4'
+RELEASE='20261213-stock.5'
 
 @app.get('/release')
 def release():
@@ -392,6 +394,8 @@ def dashboard_data():
                 p['urgent']=any(x['po_id']==p['id'] for x in urgent)
                 p['reminder']=any(x['po_id']==p['id'] for x in reminders)
         batch_rows=rows(c,'''SELECT b.*,b.quantity-COALESCE((SELECT SUM(il.quantity) FROM invoice_lines il JOIN invoices i ON i.id=il.invoice_id WHERE il.batch_id=b.id AND i.status IN ('booked','dispatched')),0) free_quantity FROM batches b ORDER BY b.id DESC''')
+        for batch in batch_rows:
+            batch["date_review"] = not valid_pair(batch["mfg_date"],batch["expiry_date"])
         for po in pos:
             if po['delivered_qty'] and not c.execute('SELECT 1 FROM po_remaining_snapshot WHERE po_id=?',(po['id'],)).fetchone():
                 returned=c.execute("SELECT COALESCE(SUM(m.quantity),0) FROM movements m JOIN invoices i ON i.id=m.invoice_id WHERE i.po_id=? AND m.type='return'",(po['id'],)).fetchone()[0]
@@ -471,6 +475,7 @@ def add_batch(v: Batch):
                 bid=existing['id']
             else:
                 bid=c.execute('INSERT INTO batches(item_code,batch_no,mfg_date,expiry_date,quantity) VALUES(?,?,?,?,?)',tuple(v.model_dump().values())).lastrowid
+            repair_inventory(c, bid)
             c.execute("INSERT INTO movements(batch_id,quantity,type) VALUES(?,?,'receipt')",(bid,v.quantity))
         except sqlite3.IntegrityError as e: missing(str(e))
     return {'id':bid}

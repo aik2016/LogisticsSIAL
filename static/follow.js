@@ -223,15 +223,8 @@
               t('risk') +
               '</h3>' +
               grid(
-                ['line', 'sku', 'due', 'warehouse', 'gap', 'state'],
-                risks.map((x) => [
-                  b(x.line_no),
-                  b(x.item_code),
-                  b(x.due_date),
-                  b(x.warehouse),
-                  b(x.gap),
-                  tag(x.state),
-                ]),
+                ['line', 'sku', 'due', 'gap', 'state'],
+                risks.map((x) => [b(x.line_no), b(x.item_code), b(x.due_date), b(x.gap), tag(x.state)]),
               ) +
               btn('incoming', "follow.go('incoming','risk')")
             : '')
@@ -325,8 +318,6 @@
         [
           t('destination'),
           b(a.destination),
-          t('warehouse'),
-          b(a.warehouse),
           t('supply'),
           b(a.supply),
           t('actual'),
@@ -436,6 +427,8 @@
     esc(title) +
     '</button>';
   const labelsMore = {
+    anniversary:
+      'تحقق من الصلاحية قبل ذكرى الإنتاج بيوم واحد|Expiry must fall one day before the manufacturing anniversary',
     revision: 'تعديل الشحنة|Shipment revision',
     manufactured: 'الإنتاج|Mfg date',
     warehouse: 'تحقق من مستودع الدفعة|Check batch warehouse',
@@ -454,7 +447,7 @@
       '<form data-review="' +
       i +
       '" class="asn-edit"><div class="ffields">' +
-      ['asn', 'po', 'invoice', 'destination', 'warehouse', 'delivery', 'supply']
+      ['asn', 'po', 'invoice', 'destination', 'delivery', 'supply']
         .map((k) => input(k, s[k], ['delivery', 'supply'].includes(k) ? 'date' : 'text', false))
         .join('') +
       '</div>' +
@@ -530,45 +523,28 @@
                 '</div>',
             )
             .join('') +
+          (stock.swapped
+            ? '<div class="asn-swap">' +
+              say(
+                'Possible day/month reversal in inventory. Check the PDF.',
+                'يبدو أن اليوم والشهر معكوسان في المخزون. راجع الملف.',
+              ) +
+              (can('inventory_edit')
+                ? action(say('Review correction', 'مراجعة التصحيح'), 'correct(' + i + ',' + j + ')')
+                : say(' Ask inventory staff to verify.', ' اطلب من مسؤول المخزون التحقق.')) +
+              '</div>'
+            : '') +
           '</div>'
         );
       })
       .join('');
-    const missing = issues.includes('warehouse') && r.checks?.some((x) => x.batch_id && !x.warehouse);
-    const setup =
-      missing && can('inventory_edit')
-        ? r.checks
-            .map((x, j) =>
-              x.batch_id && !x.warehouse
-                ? '<form class="asn-location" data-post="follow/stock/location" data-kind="batch" data-id="' +
-                  x.batch_id +
-                  '"><strong>' +
-                  b(s.lots[j].sku) +
-                  ' · ' +
-                  b(s.lots[j].batch) +
-                  '</strong>' +
-                  input('warehouse') +
-                  '<button class="primary">' +
-                  say('Assign warehouse', 'ربط المستودع') +
-                  '</button></form>'
-                : '',
-            )
-            .join('')
-        : '';
     const detail =
       ok && repeated(s)
         ? say(
             'Multiple files for this ASN. Approve the correct file individually.',
             'عدة ملفات لنفس الإشعار. اعتمد الملف الصحيح منفردًا.',
           )
-        : issues
-            .map((k) =>
-              k === 'warehouse' && missing
-                ? say('This batch needs a warehouse in inventory.', 'يجب تحديد مستودع الدفعة في المخزون.')
-                : reason(k),
-            )
-            .map(esc)
-            .join(' · ');
+        : issues.map(reason).map(esc).join(' · ');
     return (
       '<article class="asn-row ' +
       style +
@@ -578,10 +554,15 @@
       b(s.asn || s.name) +
       ' ↗</a> <span class="asn-chip">' +
       title +
-      '</span></div><div>' +
+      '</span></div><div class="asn-route"><span><small>' +
+      t('destination') +
+      '</small>' +
       b(s.destination) +
-      ' · ' +
+      '</span><span><small>' +
+      t('delivery') +
+      '</small>' +
       b(s.delivery) +
+      '</span>' +
       '</div></header>' +
       '<div class="asn-meta">PO ' +
       b(s.po) +
@@ -589,14 +570,9 @@
       t('invoice') +
       ' ' +
       b(s.invoice) +
-      ' · ' +
-      t('warehouse') +
-      ' ' +
-      b(s.warehouse || '—') +
       (s.status ? ' · ASN ' + b(s.status) : '') +
       '</div>' +
       rows +
-      setup +
       (change
         ? '<div class="asn-old">' +
           say('Current booking', 'الحجز الحالي') +
@@ -714,7 +690,6 @@
       if (r.saved) s.saved = r.saved;
       else {
         s.result = r;
-        if (!s.warehouse && r.warehouse) s.warehouse = r.warehouse;
       }
     } catch (e) {
       if (approve) await checkRow(s);
@@ -794,29 +769,17 @@
   function incoming(d) {
     const edit = can('inventory_edit'),
       risk = d.risk.filter((x) => filter !== 'risk' || x.gap);
-    const assign = (k, x) =>
-      !x.warehouse && edit
-        ? '<form data-post="follow/stock/location" data-kind="' +
-          k +
-          '" data-id="' +
-          x.id +
-          '">' +
-          input('warehouse') +
-          btn('save') +
-          '</form>'
-        : b(x.warehouse);
     return (
       tabs(['all', 'risk'], filter, 'filter') +
       '<h3>' +
       t('plan') +
       '</h3>' +
       grid(
-        ['po', 'line', 'sku', 'warehouse', 'due', 'need', 'now', 'soon', 'gap', 'next', 'state'],
+        ['po', 'line', 'sku', 'due', 'need', 'now', 'soon', 'gap', 'next', 'state'],
         risk.map((x) => [
           poLink(x),
           b(x.line_no),
           b(x.item_code),
-          assign('line', x),
           b(x.due_date),
           b(x.need),
           b(x.now),
@@ -827,16 +790,10 @@
         ]),
       ) +
       box(
-        t('location'),
+        say('Batch availability', 'المتاح حسب الدفعة'),
         grid(
-          ['sku', 'batch', 'expiry', 'now', 'warehouse'],
-          d.batches.map((x) => [
-            b(x.item_code),
-            b(x.batch_no),
-            b(x.expiry_date),
-            b(x.free),
-            assign('batch', x),
-          ]),
+          ['sku', 'batch', 'expiry', 'now'],
+          d.batches.map((x) => [b(x.item_code), b(x.batch_no), b(x.expiry_date), b(x.free)]),
         ),
       ) +
       '<h3>' +
@@ -847,7 +804,6 @@
             t('add'),
             '<form data-post="follow/stock/inbound">' +
               input('origin') +
-              input('warehouse', '', 'text', true, 'destinationWH') +
               input('sku') +
               input('qty', '', 'number') +
               etaFields() +
@@ -860,7 +816,6 @@
             [
               b(x.origin),
               '→',
-              b(x.warehouse),
               b(x.sku),
               b(x.received + ' / ' + x.qty),
               b(x.day || '—'),
@@ -913,16 +868,7 @@
             .filter(([k]) => k.startsWith('take'))
             .map(([k, x]) => [k.slice(4), +x]),
         );
-      if (
-        f.matches('.asn-location') &&
-        !confirm(say('Save this warehouse in inventory? ', 'حفظ المستودع في المخزون؟ ') + v.warehouse)
-      )
-        return;
       await api(path, 'POST', v);
-      if (f.matches('.asn-location')) {
-        for (const row of queue) if (row.id && !row.saved && row.result) await checkRow(row);
-        draw();
-      }
       toast(t('saved'));
       scheduleRows = null;
       await refresh();
@@ -956,6 +902,42 @@
     },
     approve,
     recheck,
+    async correct(i, j) {
+      if (busy) return;
+      const row = queue[i],
+        lot = row.lots[j],
+        stock = row.result.checks[j];
+      const before = [stock.manufactured, stock.expiry],
+        after = [lot.manufactured, lot.expiry];
+      if (
+        !confirm(
+          say('Update inventory dates for batch ', 'تعديل تواريخ الدفعة في المخزون ') +
+            lot.batch +
+            '\n' +
+            (before[0] ? reason('manufactured') + ' ' + before[0] + ' → ' + after[0] + '\n' : '') +
+            t('expiry') +
+            ' ' +
+            before[1] +
+            ' → ' +
+            after[1] +
+            '\n' +
+            say('Confirm after checking the original PDF.', 'أكد بعد مراجعة الملف الأصلي.'),
+        )
+      )
+        return;
+      busy = true;
+      try {
+        await api('follow/stock/date-review/' + row.id, 'POST', { batch_id: stock.batch_id, before, after });
+        for (const x of queue) if (x.id && !x.saved && x.result) await checkRow(x);
+        toast(t('saved'));
+        await refresh();
+      } catch (e) {
+        toast(t(e.message));
+      } finally {
+        busy = false;
+        draw();
+      }
+    },
     lot(i, j) {
       if (j === undefined) queue[i].lots.push({});
       else queue[i].lots.splice(j, 1);

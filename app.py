@@ -261,7 +261,7 @@ class Task(BaseModel):
     details: str = ''
 
 
-RELEASE='20261212-asn.2'
+RELEASE='20261213-asn.3'
 
 @app.get('/release')
 def release():

@@ -2,7 +2,7 @@
 
 import json, re, hashlib, secrets
 from collections import defaultdict
-from datetime import datetime
+from datetime import datetime, date, timedelta
 from starlette.concurrency import run_in_threadpool
 from fastapi import Request, UploadFile, HTTPException, Response
 from app import (
@@ -28,6 +28,7 @@ with db() as c:
     CREATE TABLE IF NOT EXISTS receipt_note(invoice INTEGER PRIMARY KEY REFERENCES invoices(id),actor TEXT,note TEXT,received TEXT);
     CREATE TABLE IF NOT EXISTS receipt_part(invoice INTEGER PRIMARY KEY REFERENCES invoices(id),parent INTEGER REFERENCES invoices(id));
     CREATE TABLE IF NOT EXISTS receipt_gr(invoice INTEGER PRIMARY KEY REFERENCES invoices(id), document INTEGER UNIQUE REFERENCES po_documents(id));
+    CREATE TABLE IF NOT EXISTS batch_date_review(appointment_id INTEGER, batch_id INTEGER, actor TEXT, reviewed_at TEXT DEFAULT CURRENT_TIMESTAMP, before_dates TEXT, after_dates TEXT);
     CREATE TABLE IF NOT EXISTS location(kind TEXT,entity INTEGER,warehouse TEXT,PRIMARY KEY(kind,entity));
     CREATE TABLE IF NOT EXISTS inbound(id INTEGER PRIMARY KEY,origin TEXT,warehouse TEXT,sku TEXT REFERENCES items(code),qty INTEGER,received INTEGER DEFAULT 0);
     CREATE TABLE IF NOT EXISTS eta(id INTEGER PRIMARY KEY,inbound_id INTEGER REFERENCES inbound(id),day TEXT,state TEXT,source TEXT,actor TEXT,created TEXT DEFAULT CURRENT_TIMESTAMP);
@@ -207,9 +208,61 @@ def signature(v):
     )
 
 
+def valid_pair(mfg, expiry):
+    if not day(mfg) or not day(expiry) or day(mfg) >= day(expiry) or day(expiry) == "9999-12-31":
+        return False
+    anniversary = date.fromisoformat(day(expiry)) + timedelta(days=1)
+    return anniversary.isoformat()[5:] == day(mfg)[5:]
+
+
+def reversal(lot, batch):
+    m, e = lot.get("manufactured"), lot.get("expiry")
+    if not valid_pair(m, e) or not batch.get("expiry_date"):
+        return False
+    changed = False
+    for raw, expected in [(batch.get("mfg_date"), m), (batch["expiry_date"], e)]:
+        if not raw or day(raw) == expected:
+            continue
+        if day(raw) != expected[:5] + expected[8:] + "-" + expected[5:7]:
+            return False
+        changed = True
+    return changed and not valid_pair(batch.get("mfg_date"), batch["expiry_date"])
+
+
+@app.post("/api/follow/stock/date-review/{key}")
+def review_dates(key: int, v: dict, request: Request):
+    actor = request.state.user["username"]
+    with db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        doc = c.execute(
+            "SELECT payload FROM appointment WHERE id=? AND actor=? AND invoice IS NULL", (key, actor)
+        ).fetchone()
+        check(doc)
+        batch = c.execute("SELECT * FROM batches WHERE id=?", (v.get("batch_id"),)).fetchone()
+        check(batch, "batch")
+        before = [batch["mfg_date"], batch["expiry_date"]]
+        check(before == v.get("before"), "conflict")
+        lots = [
+            x
+            for x in json.loads(doc["payload"])["lots"]
+            if x.get("sku") == batch["item_code"] and x.get("batch") == batch["batch_no"]
+        ]
+        check(len(lots) == 1 and reversal(lots[0], dict(batch)), "conflict")
+        after = [lots[0]["manufactured"], lots[0]["expiry"]]
+        check(after == v.get("after"), "conflict")
+        if not before[0]:
+            after[0] = before[0]
+        c.execute(
+            "INSERT INTO batch_date_review(appointment_id,batch_id,actor,before_dates,after_dates) VALUES(?,?,?,?,?)",
+            (key, batch["id"], actor, json.dumps(before), json.dumps(after)),
+        )
+        c.execute("UPDATE batches SET mfg_date=?,expiry_date=? WHERE id=?", (*after, batch["id"]))
+    return {"ok": True}
+
+
 def evaluate(c, v, doc):
     errors = []
-    for k in ("po", "asn", "invoice", "warehouse", "destination", "delivery", "lots"):
+    for k in ("po", "asn", "invoice", "destination", "delivery", "lots"):
         if not v.get(k):
             errors.append(k)
     if (
@@ -224,20 +277,16 @@ def evaluate(c, v, doc):
     lines, batches = balances(c)
     indexed = {(x["item_code"], x["batch_no"]): x for x in batches}
     stock = [indexed.get((x.get("sku"), x.get("batch"))) or {} for x in v["lots"]]
-    locations = {b.get("warehouse") for b in stock}
-    if not v["warehouse"] and len(locations) == 1 and None not in locations:
-        v["warehouse"] = locations.pop()
-        if v["warehouse"]:
-            errors.remove("warehouse")
+    v["warehouse"] = "Sial"
     v["checks"] = [
         dict(
             batch_id=b.get("id"),
-            warehouse=b.get("warehouse"),
+            swapped=reversal(x, b),
             expiry=b.get("expiry_date"),
             manufactured=b.get("mfg_date"),
             free=b.get("free"),
         )
-        for b in stock
+        for x, b in zip(v["lots"], stock)
     ]
     allocations = []
     used = defaultdict(int)
@@ -261,14 +310,13 @@ def evaluate(c, v, doc):
             continue
         l = match[0]
         x["line"] = l["line_no"]
-        if l["warehouse"] and l["warehouse"] != v.get("warehouse"):
-            errors.append("warehouse")
         b = next((b for b in batches if b["item_code"] == x["sku"] and b["batch_no"] == x.get("batch")), None)
         if not b:
             errors.append("batch")
             continue
-        if not b["warehouse"] or b["warehouse"] != v.get("warehouse"):
-            errors.append("warehouse")
+        mfg = x.get("manufactured") or b["mfg_date"]
+        if mfg and x.get("expiry") and not valid_pair(mfg, x["expiry"]):
+            errors.append("anniversary")
         if (
             not day(x.get("expiry"))
             or day(b["expiry_date"]) != x["expiry"]
@@ -309,11 +357,7 @@ def evaluate(c, v, doc):
         )
         i = same[0]
         old = json.loads(i["payload"] or "{}")
-        if (
-            len(same) != 1
-            or not old
-            or any(old[k] != v[k] for k in ("po", "destination", "invoice", "warehouse"))
-        ):
+        if len(same) != 1 or not old or any(old[k] != v[k] for k in ("po", "destination", "invoice")):
             return dict(kind="review", issues=["conflict"])
 
         def identity(record):
@@ -463,10 +507,6 @@ def inspect(key: int, v: dict, request: Request, confirm: str = ""):
                 c,
                 reviewed_asn=True,
             )["id"]
-            for x in result["allocations"]:
-                c.execute(
-                    "INSERT OR IGNORE INTO location VALUES('line',?,?)", (x["po_line_id"], v["warehouse"])
-                )
         c.execute(
             "UPDATE pos SET status=CASE WHEN status='open' THEN 'booked' ELSE status END,asn_number=?,asn_date=? WHERE id=?",
             (v["asn"], v["delivery"], po),
@@ -600,6 +640,7 @@ def incoming(v: dict, request: Request):
     with db() as c:
         c.execute("BEGIN IMMEDIATE")
         key = v.get("id")
+        v["warehouse"] = "Sial"
         if not key:
             check(
                 v["origin"].strip()
@@ -616,9 +657,8 @@ def incoming(v: dict, request: Request):
         check(r and r["received"] < r["qty"])
         if v.get("batch"):
             b = c.execute(
-                """SELECT b.* FROM batches b JOIN location w ON w.entity=b.id AND w.kind='batch'
-                WHERE b.item_code=? AND w.warehouse=? AND b.batch_no=?""",
-                (r["sku"], r["warehouse"], v["batch"]),
+                "SELECT * FROM batches WHERE item_code=? AND batch_no=?",
+                (r["sku"], v["batch"]),
             ).fetchone()
             check(b, "batch")
             q = int(v["qty"])
@@ -651,11 +691,11 @@ def forecast(lines, batches, inbound, today):
     # Consume each free piece once, in PO due order. Past unreceived ETAs need reconfirmation.
     pools = defaultdict(list)
     for b in sorted(batches, key=lambda b: b["expiry_date"] or "9999"):
-        if b["warehouse"] and b["free"] > 0 and (not b["expiry_date"] or day(b["expiry_date"]) >= today):
-            pools[b["item_code"], b["warehouse"]].append(["", b["free"], day(b["expiry_date"])])
+        if b["free"] > 0 and (not b["expiry_date"] or day(b["expiry_date"]) >= today):
+            pools[b["item_code"]].append(["", b["free"], day(b["expiry_date"])])
     for r in sorted(inbound, key=lambda r: r["day"]):
         if r["day"] >= today and r["received"] < r["qty"]:
-            pools[r["sku"], r["warehouse"]].append([r["day"], r["qty"] - r["received"], None])
+            pools[r["sku"]].append([r["day"], r["qty"] - r["received"], None])
     out = []
     for l in lines:
         if (
@@ -667,7 +707,7 @@ def forecast(lines, batches, inbound, today):
         now = soon = late = 0
         nxt = ""
         left = l["need"]
-        for slot in pools[l["item_code"], l["warehouse"]]:
+        for slot in pools[l["item_code"]]:
             eta, qty, expiry = slot
             if not left:
                 break
@@ -684,7 +724,7 @@ def forecast(lines, batches, inbound, today):
                     soon += take
                 else:
                     late += take
-        state = "unassigned" if not l["warehouse"] else "short" if left else "late" if late else "covered"
+        state = "short" if left else "late" if late else "covered"
         out.append(dict(**l, now=now, soon=soon, gap=left + late, next=nxt, state=state))
     return out
 

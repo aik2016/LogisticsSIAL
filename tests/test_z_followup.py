@@ -129,13 +129,51 @@ B{n} 60 25-04-2026 24-04-2099 EA 100%"""
         lot["qty"] = 90
         result = self.inspect(revision)
         self.assertEqual(result["kind"], "revision")
-        self.assertEqual(result["warehouse"], "WH")
+        self.assertEqual(result["warehouse"], "Sial")
         revision.update(previous=result["previous"], version=result["version"])
         saved = self.inspect(revision, "revision")["saved"]
         revised = next(x for x in self.overview()["shipments"] if x["id"] == saved)
         self.assertEqual(len(revised["history"]), 2)
         self.assertEqual(revised["lots"][0]["need"], 110)
         self.assertEqual(self.inspect(self.preview(2))["kind"], "duplicate")
+
+    def test_date_reversal(self):
+        text = """ASN ID: 5060-123456-000003
+PO Number: 4600999763
+Invoice Number: TEST-03
+Ship To: Madinah
+Delivery Date: 14-12-2026
+RIM-802
+00002 x x x 01-02-2027 200 0 200
+B3 10 10-01-2025 09-01-2030 EA 100%"""
+        with db() as c:
+            bid = c.execute(
+                "INSERT INTO batches(item_code,batch_no,mfg_date,expiry_date,quantity) VALUES('RIM-802','B3','2025-10-01','2030-09-01',20)"
+            ).lastrowid
+        with patch("followup.extract_text", return_value=text):
+            v = self.client.post(
+                "/api/follow/read", files={"file": ("test.pdf", b"%PDF-" + text.encode())}
+            ).json()
+        result = self.inspect(v)
+        self.assertEqual(result["kind"], "review")
+        self.assertTrue(result["checks"][0]["swapped"])
+        path = "follow/stock/date-review/" + str(v["id"])
+        data = dict(batch_id=bid, before=["2025-10-01", "2030-09-01"], after=["2025-01-10", "2030-01-09"])
+        self.post(path, data)
+        self.assertEqual(self.client.post("/api/" + path, json=data).status_code, 409)
+        self.assertEqual(self.inspect(v)["kind"], "partial")
+        with db() as c:
+            self.assertEqual(
+                c.execute("SELECT count(*) FROM batch_date_review WHERE batch_id=?", (bid,)).fetchone()[0], 1
+            )
+
+    def test_anniversary(self):
+        from followup import valid_pair
+
+        self.assertTrue(valid_pair("2026-07-13", "2031-07-12"))
+        self.assertTrue(valid_pair("2025-01-01", "2027-12-31"))
+        self.assertTrue(valid_pair("2025-03-01", "2028-02-29"))
+        self.assertFalse(valid_pair("2026-07-13", "2031-12-07"))
 
     def test_expiry(self):
         v = self.preview(days=1)

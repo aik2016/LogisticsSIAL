@@ -95,6 +95,14 @@ def extract(text):
         conflicts=[],
     )
     out["status"] = r["status"]
+    out["created"] = r.get("created", "")
+    statuses = {m.strip().casefold() for m in re.findall(r"(?im)^\s*Status[ \t]*:[ \t]*([^\n]+)", text)}
+    out["auto_eligible"] = bool(
+        statuses == {"approved"} and r["status"].casefold() == "approved"
+        and len(set(re.findall(r"(?i)ASN ID\s*:\s*([\w-]+)", text))) == 1
+        and r["lines"] and all(line["booked"] > 0 and
+            sum(b["quantity"] for b in line["batches"]) == line["booked"] for line in r["lines"])
+    )
     if r["status"] and r["status"].lower() not in ("approved", "creation pending"):
         out["conflicts"].append("Status " + r["status"])
     for label in (
@@ -261,6 +269,9 @@ def evaluate(c, v, doc):
         errors.append("dates")
     if json.loads(doc["payload"]).get("conflicts") and not v.get("verified"):
         errors.append("conflict")
+    source = json.loads(doc["payload"])
+    if source.get("status", "").strip().casefold() != "approved":
+        errors.append("approvalMissing")
     lines, batches = balances(c)
     indexed = {(x["item_code"], x["batch_no"]): x for x in batches}
     stock = [indexed.get((x.get("sku"), x.get("batch"))) or {} for x in v["lots"]]
@@ -421,6 +432,19 @@ def evaluate(c, v, doc):
     )
 
 
+@app.get("/api/follow/inbox")
+def inbox(request: Request, before: int = 0, q: str = ""):
+    actor = access(request, "invoice_edit")
+    with db() as c:
+        records = rows(c, """SELECT id,filename,created,invoice,payload FROM appointment
+            WHERE actor=? AND (?=0 OR id<?)
+            AND (instr(lower(filename),lower(?)) OR instr(lower(payload),lower(?)))
+            ORDER BY id DESC LIMIT 51""", (actor, before, before, q[:120], q[:120]))
+    return {"more": len(records)>50, "records": [
+        {**json.loads(row["payload"]), "id": row["id"], "name": row["filename"],
+         "saved": row["invoice"], "uploaded": row["created"]} for row in records[:50]]}
+
+
 @app.post("/api/follow/check/{key}")
 def inspect(key: int, v: dict, request: Request, confirm: str = ""):
     actor = request.state.user["username"]
@@ -430,6 +454,10 @@ def inspect(key: int, v: dict, request: Request, confirm: str = ""):
             "SELECT * FROM appointment WHERE id=? AND actor=? AND invoice IS NULL", (key, actor)
         ).fetchone()
         check(doc)
+        source = json.loads(doc["payload"])
+        if confirm == "automatic":
+            # Rebuild from the actor's stored original. Client edits require explicit review.
+            v = json.loads(doc["payload"])
         if c.execute(
             "SELECT 1 FROM appointment WHERE digest=? AND invoice IS NOT NULL AND json_extract(payload, '$.asn')=?",
             (doc["digest"], v.get("asn")),
@@ -463,8 +491,17 @@ def inspect(key: int, v: dict, request: Request, confirm: str = ""):
             if k in v
         }
         result = evaluate(c, v, doc)
+        auto = bool(source.get("auto_eligible") and not source.get("conflicts")
+                    and result["kind"] in ("new", "partial")
+                    and all(x.get("manufactured") and x.get("line") for x in source["lots"]))
         if not confirm:
-            return dict(**result, warehouse=v["warehouse"], checks=v["checks"])
+            return dict(**result, automatic=auto, warehouse=v["warehouse"], checks=v["checks"])
+        if confirm == "automatic":
+            check(auto, "conflict")
+            confirm = result["kind"]
+            v["automatic"] = True
+        v["status"] = source.get("status", "")
+        v["created"] = source.get("created", "")
         check(
             confirm == result["kind"] and confirm in ("new", "partial", "rescheduled", "revision"), "conflict"
         )

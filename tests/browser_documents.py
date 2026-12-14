@@ -77,6 +77,22 @@ BB{n} 100 02-02-2025 01-02-2030 EA 100%"""
             page.evaluate('follow.inbox()')
             page.locator('[data-inbox] button').click()
             page.wait_for_function("document.querySelectorAll('.asn-row.done').length===30")
+            from openpyxl import Workbook
+            workbook=Workbook()
+            workbook.active.append(['Item','Batch','Expiry','Quantity'])
+            workbook.active.append(['RIM-75','BB1','2030-02-01',888])
+            sheet=folder+'/sample.xlsx'
+            workbook.save(sheet)
+            with app.db() as c:
+                c.execute("UPDATE pos SET customer='Manually edited',address='Protected site' WHERE id=1")
+            page.evaluate("setUploadMode('documents')")
+            page.set_input_files('.upload-hero input[type=file]',[files[0],sheet])
+            page.click('.upload-hero form button')
+            page.wait_for_function("document.querySelector('#mixed-results progress')?.value===2")
+            assert page.locator('#mixed-results').get_by_text('Open',exact=True).count()==2
+            with app.db() as c:
+                assert tuple(c.execute("SELECT customer,address FROM pos WHERE id=1").fetchone())==('Manually edited','Protected site')
+                assert c.execute("SELECT count(*) FROM upload_reviews WHERE state!='completed'").fetchone()[0]==2
             browser.close()
         with app.db() as c:
             assert c.execute('SELECT count(*) FROM invoices').fetchone()[0]==30

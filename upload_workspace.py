@@ -70,7 +70,7 @@ def list_uploads(request:Request):
 
 
 @app.post('/api/uploads/preview')
-async def preview_upload(request:Request,file:UploadFile=File(...)):
+async def preview_upload(request:Request,file:UploadFile=File(...), route:bool=False):
     access(request)
     content=await read_upload(file)
     filename=Path(file.filename or 'document').name[:180]
@@ -93,12 +93,20 @@ async def preview_upload(request:Request,file:UploadFile=File(...)):
         low=text.lower()
         kind='payment' if 'payment document' in low else 'inventory' if any(x in low for x in ('زاريس','batch','expiry','مخزون')) else 'due_region' if any(x in low for x in ('invoiced up','riyadh','الرياض')) else 'masterlist'
     else:
-        text=extract_text(content)
+        from starlette.concurrency import run_in_threadpool
+        text=await run_in_threadpool(extract_text,content)
         kind=identify_document(text) or ''
         if 'ASN Number' in text and ('Tax Invoice' in text or 'Invoice Number : T-INV' in text):kind='Full invoice'
-        elif 'ASN ID' in text:kind='ASN'
+        elif kind in ('','ASN') and re.search(r'\bASN\s+(?:ID\b|Delivery Summary\b)',text,re.I):kind='ASN'
         elif 'delivery note' in filename.lower() and kind not in ('GR','MRR','RCV'):kind='Delivery Note'
         elif filename.lower().startswith('nupco po') and kind in ('','PO'):kind='PO'
+        if re.search(r"following\s+changes\s+are\s+done\s+in\s+PO",text,re.I):
+            kind="PO"
+        if route and content.startswith(b"%PDF-") and kind=="ASN":
+            from followup import stage_asns, documents
+            account=request.state.user
+            if account["is_admin"] or "invoice_edit" in account["permissions"].split(","):
+                return {"shipment":stage_asns(documents(text),content,filename,request)}
     matches=set(re.findall(r'\b(?:300\d{7}|4[36]00\d{6})\b',text))
     with db() as c:
         po_ids={r['id'] for number in matches for r in c.execute('SELECT id FROM pos WHERE number=?',(number,))}

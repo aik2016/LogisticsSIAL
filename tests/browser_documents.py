@@ -45,7 +45,7 @@ BB{n} 100 02-02-2025 01-02-2030 EA 100%"""
     proc=start()
     try:
         with sync_playwright() as pw:
-            browser=pw.chromium.launch(executable_path=shutil.which('google-chrome'))
+            browser=pw.chromium.launch(executable_path=shutil.which('google-chrome') or shutil.which('chromium'))
             page=browser.new_page()
             page.on('pageerror', lambda error: print('JS:',error))
             page.goto(url)
@@ -85,14 +85,36 @@ BB{n} 100 02-02-2025 01-02-2030 EA 100%"""
             workbook.save(sheet)
             with app.db() as c:
                 c.execute("UPDATE pos SET customer='Manually edited',address='Protected site' WHERE id=1")
-            page.evaluate("setUploadMode('documents')")
-            page.set_input_files('.upload-hero input[type=file]',[files[0],sheet])
-            page.click('.upload-hero form button')
-            page.wait_for_function("document.querySelector('#mixed-results progress')?.value===2")
-            assert page.locator('#mixed-results').get_by_text('Open',exact=True).count()==2
+            assert page.locator('#fq input[type=file]').count()==1
+            assert not page.locator('.upload-mode-switch').count()
+            page.get_by_text('Review first',exact=True).click()
+            page.set_input_files('#fq input[type=file]',[files[0],sheet])
+            page.wait_for_selector('#fq input[type=file]:enabled',state='attached')
+            page.wait_for_selector('.asn-row.duplicate')
+            page.get_by_text('Open review',exact=True).click()
+            page.wait_for_selector('#upload-review select')
+            page.select_option('#dc-kind','GR')
+            page.set_input_files('#fq input[type=file]',files[1])
+            page.wait_for_selector('.dc-file select')
+            assert page.locator('.dc-file select').input_value()=='GR'
+            page.select_option('.dc-file select','ASN')
+            page.wait_for_selector('.asn-row.duplicate')
+            page.select_option('#dc-kind','')
+            page.set_viewport_size({'width':390,'height':820})
+            assert page.evaluate('document.documentElement.scrollWidth')<=390
             with app.db() as c:
                 assert tuple(c.execute("SELECT customer,address FROM pos WHERE id=1").fetchone())==('Manually edited','Protected site')
                 assert c.execute("SELECT count(*) FROM upload_reviews WHERE state!='completed'").fetchone()[0]==2
+            amended=folder+'/change.pdf'
+            pdf=Canvas(amended)
+            pdf.drawString(50,750,'NUPCO PO 4600175724')
+            pdf.drawString(50,710,'Following changes are done in PO:')
+            pdf.save()
+            page.set_input_files('#fq input[type=file]',amended)
+            page.wait_for_selector('.dc-file select')
+            assert page.locator('.dc-file select').input_value()=='revision'
+            page.get_by_text('Open review',exact=True).click()
+            page.wait_for_selector('#amendment-result')
             browser.close()
         with app.db() as c:
             assert c.execute('SELECT count(*) FROM invoices').fetchone()[0]==30

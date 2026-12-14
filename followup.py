@@ -156,6 +156,10 @@ async def read(file: UploadFile, request: Request):
         parsed = documents(await run_in_threadpool(extract_text, content))
     except (ValueError, RuntimeError, HTTPException):
         parsed = [extract("")]
+    return stage_asns(parsed,content,file.filename,request)
+
+
+def stage_asns(parsed,content,filename,request):
     check(len(parsed) <= 100, "pdf")
     result = []
     with db() as c:
@@ -164,7 +168,7 @@ async def read(file: UploadFile, request: Request):
         for v in parsed:
             key = c.execute(
                 "INSERT INTO appointment(filename,digest,actor,payload) VALUES(?,?,?,?)",
-                (file.filename, digest, request.state.user["username"], json.dumps(v)),
+                (filename, digest, request.state.user["username"], json.dumps(v)),
             ).lastrowid
             result.append(dict(id=key, **v))
     return dict(**result[0], others=result[1:])

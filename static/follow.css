@@ -429,3 +429,12 @@
 .dc-stats div:first-child {background:#14b8a612;border-color:#14b8a658}
 .dc-stats div:last-child {background:#ee942110}
 @media(max-width:700px){.dc-stats{grid-template-columns:repeat(2,1fr)}.dc-tools form{width:100%}}
+.dc-choice,.dc-file{display:flex;align-items:center;flex-wrap:wrap;gap:14px;padding:16px 18px;background:var(--surface,#fff);border:1px solid #8294ae40;border-radius:16px;margin-block:12px}
+.dc-choice label{display:grid;gap:6px;font-weight:700;flex:1;min-width:min(100%,265px)}
+.dc-choice span{flex:1;min-width:min(100%,230px);line-height:1.5}
+.dc-file bdi{flex:1;overflow-wrap:anywhere;font-weight:700}
+.dc-choice select,.dc-file select{width:100%;min-width:0;max-width:100%;min-height:44px;border-radius:10px;border:1px solid #8294ae70;padding:8px;color:inherit;background:transparent}
+.dc-file select{width:min(100%,330px)}
+.asn-row .dc-file{border:0;margin:0}
+#fq .asn-banner label{font-weight:750}
+@media(max-width:640px){.dc-file bdi{flex-basis:100%}.dc-file select{width:100%}}

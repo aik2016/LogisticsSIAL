@@ -263,7 +263,7 @@ class Task(BaseModel):
     details: str = ''
 
 
-RELEASE='20261213-stock.5'
+RELEASE='20261214-center.1'
 
 @app.get('/release')
 def release():

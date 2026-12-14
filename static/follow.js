@@ -1,5 +1,7 @@
 'use strict';
 (() => {
+  EN.imports='Document Processing Center';
+  AR.imports='مركز معالجة المستندات';
   const labels = {
     shipments: 'الشحنات وإشعارات الشحن|Shipments & ASNs',
     incoming: 'الوارد والعجز|Incoming & shortages',
@@ -427,6 +429,7 @@
     esc(title) +
     '</button>';
   const labelsMore = {
+    approvalMissing: 'بانتظار إشعار معتمد من المصدر • لم يُحجز المخزون|Awaiting an approved ASN • No stock reserved',
     anniversary:
       "الصلاحية تساوي تاريخ الإنتاج مضافًا إليه خمس سنوات ناقص يوم واحد|Expiry must be five years after manufacture minus one day",
     revision: 'تعديل الشحنة|Shipment revision',
@@ -602,21 +605,62 @@
     );
   }
   labels.inventoryLabel = 'المخزون|Stock';
+  let automatic=false, progress='', query='', cursor=0, failedFiles=[];
+  function controls(){
+    const counts=[
+      [say('Booked','تم الحجز'), queue.filter(s=>s.saved).length],
+      [say('Ready','جاهز'),queue.filter(ready).length],
+      [say('Skipped duplicates','مكرر'),queue.filter(s=>!s.saved&&s.result?.kind==='duplicate').length],
+      [say('Failed','تعذر التنفيذ'),queue.filter(s=>s.error).length]
+    ];
+    return '<div class="dc-panel"><div class="dc-tools">'+
+      action(say('Review first','مراجعة أولاً'),'mode(false)',!automatic?'primary':'')+
+      action(say('Auto-book verified ASNs','حجز المعتمد تلقائيًا'),'mode(true)',automatic?'primary':'')+
+      '<form data-inbox><input type="search" name="q" aria-label="ASN / PO" placeholder="'+say('ASN, PO or file','الإشعار أو الأمر أو الملف')+'" value="'+esc(query)+'">'+
+      '<button '+(busy?'disabled':'')+'>'+say('Search my history','بحث في سجلي')+'</button></form></div>'+
+      (progress?'<strong role="status">'+esc(progress)+'</strong>':'')+
+      (queue.length?'<div class="dc-stats">'+counts.map(([title,n])=>'<div><strong>'+n+'</strong>'+title+'</div>').join('')+'</div>':'')+
+      (cursor?action(say('Older records','سجلات أقدم'),'history(true)'):'')+
+      (failedFiles.length?action(say('Retry failed uploads','إعادة رفع الملفات المتعثرة'),'retry()'):'')+'</div>';
+  }
+  async function historyPage(older=false){
+    if(busy)return;
+    busy=true;editing=-1;exceptions=false;progress=t('wait');draw();
+    const session=user;
+    try{
+      const res=await api('follow/inbox?before='+(older?cursor:0)+'&q='+encodeURIComponent(query));
+      if(session!==user)return;
+      queue=res.records;failedFiles=[];
+      cursor=res.more?queue[queue.length-1].id:0;
+      const target=queue;
+      for(const row of target){
+        if(target!==queue)return;
+        if(!row.saved)await checkRow(row);
+      }
+      progress=say('History · ','السجل · ')+target.length;
+    }catch(e){progress=e.message}finally{busy=false;draw()}
+  }
+  document.addEventListener('submit',e=>{
+    if(!e.target.matches('[data-inbox]'))return;
+    e.preventDefault();if(busy)return;
+    query=e.target.elements.q.value.trim();historyPage();
+  });
   function review() {
     const valid = queue.filter((x) => ready(x) && !repeated(x)).length;
     const pending = queue.filter((x) => !x.saved && !ready(x) && x.result?.kind !== 'duplicate').length;
     return (
       '<div class="asn-banner"><div><small>SIAL &nbsp; / &nbsp; ASN</small><h3>' +
-      say('Shipment approvals', 'اعتماد الشحنات') +
+      say('ASN processing', 'معالجة إشعارات الشحن') +
       '</h3>' +
       (busy
         ? t('wait')
-        : say('One approval per ASN, including all its items.', 'اعتماد واحد لكل إشعار يشمل جميع أصنافه.')) +
+        : automatic?say('Only verified new bookings are automatic. Revisions stay in review.','الحجز التلقائي للإشعارات الجديدة المعتمدة فقط. التعديلات للمراجعة.'):say('Drop ASN PDFs here or select files. Review before booking.','اسحب ملفات الإشعارات هنا أو اخترها للمراجعة قبل الحجز.')) +
       '</div><label>＋ ' +
       say('Choose ASN PDFs', 'اختيار ملفات الإشعارات') +
       '<input type="file" multiple accept=".pdf" onchange="follow.read(this)" ' +
       (busy ? 'disabled' : '') +
       '></label></div>' +
+      controls() +
       (queue.length
         ? '<div class="asn-tools">' +
           action(t('all') + ' · ' + queue.length, 'only(false)', !exceptions ? 'selected' : '') +
@@ -635,7 +679,12 @@
   }
   const draw = () => {
     const el = document.querySelector('#fq');
-    if (el) el.innerHTML = review();
+    if(el){
+      el.innerHTML=review();
+      const banner=el.querySelector('.asn-banner');
+      banner.ondragover=e=>e.preventDefault();
+      banner.ondrop=e=>{e.preventDefault();read(e.dataTransfer)};
+    }
   };
   const baseImports = importsView;
   importsView = function () {
@@ -682,7 +731,7 @@
     delete s.error;
     const old = s.result;
     try {
-      const r = await api('follow/check/' + s.id + (approve ? '?confirm=' + old.kind : ''), 'POST', {
+      const r = await api('follow/check/' + s.id + (approve ? '?confirm=' + (approve==='auto'?'automatic':old.kind) : ''), 'POST', {
         ...s,
         previous: old?.previous,
         version: old?.version,
@@ -738,23 +787,41 @@
     exceptions = false;
     queue = [];
     draw();
-    const target = queue;
-    try {
-      for (const file of files) {
-        const body = new FormData();
-        body.append('file', file);
-        try {
-          const { others, ...first } = await api('follow/read', 'POST', body);
-          for (const s of [first, ...others]) {
-            if (!s.lots.length) s.lots.push({});
-            s.name = file.name;
-            await checkRow(s);
-            target.push(s);
+    const target=queue, waiting=files.slice();
+    failedFiles=[];query='';cursor=0;
+    let done=0;
+    const worker=async()=>{
+      while(waiting.length && target===queue){
+        const file=waiting.shift(), body=new FormData();
+        body.append('file',file);
+        try{
+          const {others,...first}=await api('follow/read','POST',body);
+          for(const row of [first,...others]){
+            if(target!==queue)return;
+            row.name=file.name;
+            await checkRow(row);
+            target.push(row);
           }
-        } catch (e) {
-          target.push({ name: file.name, error: e.message });
+        }catch(e){
+          if(target!==queue)return;
+          failedFiles.push(file);target.push({name:file.name,error:e.message});
         }
+        progress=say('Read ','تمت القراءة ')+(++done)+' / '+files.length;
         draw();
+      }
+    };
+    try{
+      await Promise.all(Array.from({length:Math.min(files.length,3)},worker));
+      if(target!==queue)return;
+      if(automatic){
+        for(const row of target){
+          if(target!==queue)return;
+          if(ready(row)&&row.result.automatic&&!repeated(row)){
+            await checkRow(row,'auto');
+            draw();
+          }
+        }
+        if(target.some(x=>x.saved)){scheduleRows=null;await refresh()}
       }
     } finally {
       busy = false;
@@ -888,6 +955,9 @@
       render();
     },
     read,
+    history:historyPage,
+    mode(value){if(!busy){automatic=value;draw()}},
+    retry(){read({files:failedFiles})},
     inbox() {
       uploadMode = 'asn';
       go('imports');
@@ -948,6 +1018,6 @@
   const prevLogout = logout;
   logout = function () {
     queue = [];
-    return prevLogout();
+    automatic=false;failedFiles=[];progress=query="";cursor=0;return prevLogout();
   };
 })();

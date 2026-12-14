@@ -62,7 +62,9 @@ BB{n} 100 02-02-2025 01-02-2030 EA 100%"""
             page.set_viewport_size({'width':1440,'height':900})
             page.get_by_text('Auto-book verified ASNs',exact=True).click()
             page.set_input_files('#fq input[type=file]', files)
-            page.wait_for_selector('.asn-row.done:nth-last-child(1)',timeout=90000)
+            page.wait_for_selector('#fq input[type=file]:enabled',state='attached',timeout=90000)
+            print(page.locator('#fq').inner_text()[:1400],flush=True)
+            assert page.locator('.asn-row.done').count()==30
             page.wait_for_function("document.querySelectorAll('.asn-row.done').length===30")
             page.wait_for_selector('#fq input[type=file]:enabled',state='attached')
             page.set_input_files('#fq input[type=file]',files[:1])

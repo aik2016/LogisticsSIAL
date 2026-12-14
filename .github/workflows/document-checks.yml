@@ -1,0 +1,23 @@
+name: Document checks
+on:
+  push:
+    branches: [sial/document-processing-20261214]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt httpx reportlab
+      - run: |
+          node --check static/follow.js
+          export LOGISTICS_DB="$RUNNER_TEMP/isolated.db" LOGISTICS_DOCUMENTS="$RUNNER_TEMP/files"
+          python -m unittest discover -s tests -q

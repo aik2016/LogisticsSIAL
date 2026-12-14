@@ -49,13 +49,14 @@ class FollowTest(unittest.TestCase):
     def preview(self, n=1, days=-2):
         d = (business_today() + timedelta(days=days)).strftime("%d-%m-%Y")
         text = f"""ASN ID: 5060-123456-00000{n}
+Status: Approved
 PO Number: 4600999763
 Invoice Number: T-INV-2026-0000{n}
 Ship To: Madinah
 Warehouse: WH
 Delivery Date: {d}
 RIM-80{n}
-0000{n} x x x 01-02-2027 200 0 200
+0000{n} x x x 01-02-2027 200 60 140
 B{n} 60 25-04-2026 24-04-2031 EA 100%"""
         with patch("followup.extract_text", return_value=text):
             return self.client.post(
@@ -68,10 +69,20 @@ B{n} 60 25-04-2026 24-04-2031 EA 100%"""
     def overview(self):
         return self.client.get("/api/follow/overview").json()
 
+    def test_approval_gate(self):
+        with patch("followup.extract_text", return_value="ASN ID: 001-001-001\nStatus: Creation Pending"):
+            draft = self.client.post("/api/follow/read", files={"file": ("pending.pdf", b"%PDF-pending")}).json()
+        draft["status"] = "Approved"
+        self.assertIn("approvalMissing", self.inspect(draft)["issues"])
+        history = self.client.get("/api/follow/inbox?q=pending.pdf").json()
+        self.assertEqual(history["records"][0]["id"], draft["id"])
+        self.assertFalse(history["records"][0]["saved"])
+
     def test_book(self):
         v = self.preview()
         self.assertEqual(self.inspect(v)["kind"], "partial")
-        iid = self.inspect(v, "partial")["saved"]
+        self.assertTrue(self.inspect(v)["automatic"])
+        iid = self.inspect(v, "automatic")["saved"]
         self.assertEqual(self.inspect(self.preview())["kind"], "duplicate")
         change = self.preview(days=-1)
         result = self.inspect(change)
@@ -139,6 +150,7 @@ B{n} 60 25-04-2026 24-04-2031 EA 100%"""
 
     def test_date_reversal(self):
         text = """ASN ID: 5060-123456-000003
+Status: Approved
 PO Number: 4600999763
 Invoice Number: TEST-03
 Ship To: Madinah

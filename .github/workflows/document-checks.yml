@@ -21,3 +21,6 @@ jobs:
           node --check static/follow.js
           export LOGISTICS_DB="$RUNNER_TEMP/isolated.db" LOGISTICS_DOCUMENTS="$RUNNER_TEMP/files"
           python -m unittest discover -s tests -q
+      - run: |
+          pip install playwright
+          python tests/browser_documents.py

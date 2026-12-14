@@ -686,9 +686,59 @@
       banner.ondrop=e=>{e.preventDefault();read(e.dataTransfer)};
     }
   };
+  // Stage mixed files in existing upload_reviews. Only the normal review can apply them.
+  let mixed=[], processingMixed=false;
+  function mixedResults(){
+    const host=document.getElementById('mixed-results');
+    if(!host)return;
+    const done=mixed.filter(x=>x.review||x.error).length;
+    host.innerHTML=mixed.length?'<section class="card"><h3>'+say('Document previews','معاينة المستندات')+' · '+done+' / '+mixed.length+'</h3><progress style="width:100%" value="'+done+'" max="'+mixed.length+'"></progress>'+
+      mixed.map((x,i)=>'<div class="dc-tools" style="padding-block:10px;border-bottom:1px solid #8294ae36"><bdi style="flex:1;overflow-wrap:anywhere">'+esc(x.name)+'</bdi>'+
+        (x.review?b(x.review.kind||say('Unknown','غير معروف'))+' '+(x.review.state==='completed'?say('Previously processed','سبق التعامل معه'):say('Review required','تحتاج مراجعة'))+
+         action(say('Open','فتح'),'openMixed('+i+')'):
+         x.error?b(x.error)+action(say('Retry','إعادة المحاولة'),'retryMixed('+i+')'):t('wait'))+'</div>').join('')+'</section>':'';
+  }
+  async function stageMixed(list){
+    if(processingMixed)return;
+    processingMixed=true;
+    const owner=mixed, work=list.slice();
+    mixedResults();
+    async function next(){
+      while(work.length&&mixed===owner){
+        const row=work.shift(),body=new FormData();
+        delete row.error;body.append('file',row.file);
+        try{
+          const r=await api('uploads/preview','POST',body);
+          row.review={id:r.id,kind:r.kind,state:r.state};
+          delete row.file;
+        }catch(e){row.error=e.message}
+        mixedResults();
+      }
+    }
+    try{await Promise.all([next(),next(),next()])}finally{processingMixed=false;mixedResults();if(mixed===owner)loadUploadHistory()}
+  }
+  function mixedUpload(hero){
+    const form=hero?.querySelector('form'),input=form?.querySelector('input[type=file]');
+    if(!input||uploadMode!=='documents'||uploadTarget||uploadSuggestedKind)return;
+    input.multiple=true;
+    hero.insertAdjacentHTML('afterend','<div id="mixed-results"></div>');
+    mixedResults();
+    const stage=files=>{
+      if(processingMixed||!files.length)return;
+      mixed=Array.from(files,file=>({file,name:file.name}));
+      stageMixed(mixed);
+    };
+    form.addEventListener('submit',e=>{
+      if(input.files.length<2)return;
+      e.preventDefault();e.stopImmediatePropagation();stage(input.files);
+    },true);
+    form.ondragover=e=>e.preventDefault();
+    form.ondrop=e=>{e.preventDefault();stage(e.dataTransfer.files)};
+  }
   const baseImports = importsView;
   importsView = function () {
     baseImports();
+    mixedUpload(document.querySelector('.upload-hero'));
     if (!can('invoice_edit')) return;
     const hero = document.querySelector('.upload-hero'),
       tabs = hero?.querySelector('.upload-mode-switch');
@@ -956,6 +1006,8 @@
     },
     read,
     history:historyPage,
+    retryMixed(i){if(!processingMixed&&mixed[i]?.file)stageMixed([mixed[i]])},
+    openMixed(i){if(mixed[i]?.review)reopenUpload(mixed[i].review.id)},
     mode(value){if(!busy){automatic=value;draw()}},
     retry(){read({files:failedFiles})},
     inbox() {
@@ -1018,6 +1070,6 @@
   const prevLogout = logout;
   logout = function () {
     queue = [];
-    automatic=false;failedFiles=[];progress=query="";cursor=0;return prevLogout();
+    mixed=[];automatic=false;failedFiles=[];progress=query="";cursor=0;return prevLogout();
   };
 })();

@@ -645,9 +645,10 @@
     e.preventDefault();if(busy)return;
     query=e.target.elements.q.value.trim();historyPage();
   });
+  const completedDoc = row => row.doc?.state==='completed' && !row.doc.gr?.attached_only;
   function review() {
     const valid = queue.filter((x) => ready(x) && !repeated(x)).length;
-    const pending = queue.filter((x) => !x.saved && !ready(x) && x.result?.kind !== 'duplicate').length;
+    const pending = queue.filter((x) => !completedDoc(x) && !x.saved && !ready(x) && x.result?.kind !== 'duplicate').length;
     return (
       '<div class="asn-banner"><div><small>SIAL &nbsp; / &nbsp; '+say('DOCUMENTS','المستندات')+'</small><h3>'+
       say('Upload documents','رفع المستندات')+'</h3>'+
@@ -667,7 +668,7 @@
           '</div>' +
           queue
             .map((s, i) =>
-              exceptions && (s.saved || ready(s) || s.result?.kind === 'duplicate') ? '' : fileCard(s, i),
+              exceptions && (completedDoc(s) || s.saved || ready(s) || s.result?.kind === 'duplicate') ? '' : fileCard(s, i),
             )
             .join('')
         : '')
@@ -713,7 +714,7 @@
     const file=originals.get(s);
     const head=file&&!s.saved?'<div class="dc-file"><bdi>'+esc(file.name)+'</bdi>'+picker(s.doc?s.type:'ASN',i,!!s.doc?.workbook)+'</div>':'';
     if(!s.doc)return head+card(s,i);
-    const state=s.doc.state==='completed'?say('Already processed','سبق التعامل معه'):
+    const state=completedDoc(s)?say('Already processed','سبق التعامل معه'):
       !s.type?say('Choose the document type','حدد نوع المستند'):say('Review required','تحتاج مراجعة');
     return '<article class="asn-row">'+head+'<footer><span>'+state+'</span>'+
       (s.type?action(say('Open review','فتح المراجعة'),'openDoc('+i+')','primary'):'')+'</footer></article>';
@@ -1023,6 +1024,18 @@
     history:historyPage,
     choose(value){chosen=value},
     changeType,openDoc,
+    completeUpload(id){
+      for(let i=queue.length-1;i>=0;i--){
+        if(queue[i].doc?.id!==id)continue;
+        originals.delete(queue[i]);
+        queue.splice(i,1);
+        if(editing===i)editing=-1;
+        else if(editing>i)editing--;
+      }
+      if(!queue.length)progress='';
+      scheduleRows=null;
+      draw();
+    },
     mode(value){if(!busy){automatic=value;draw()}},
     retry(){read({files:failedFiles})},
     inbox() {

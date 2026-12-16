@@ -212,7 +212,7 @@ def submit(review_id:int,value:Approval,request:Request):
         c.execute('BEGIN IMMEDIATE')
         r=get_review(c,review_id,request.state.user)
         retry_gr=value.kind=='GR' and value.reconcile_attached and (gr_preview(c,r) or {}).get('attached_only')
-        if r['state']=='completed' and not retry_gr and (value.kind!='Full invoice' or r['result'].startswith(('Booked ','Already booked'))):return {'result':r['result'],'duplicate':True}
+        if r['state']=='completed' and not retry_gr and (value.kind!='Full invoice' or r['result'].startswith(('Booked ','Already booked'))):return {'result':r['result'],'duplicate':True,'state':'completed'}
         po=c.execute('SELECT * FROM pos WHERE id=?',(value.po_id,)).fetchone()
         if not po:raise HTTPException(422,'Choose an existing PO. For a new PO, use Create PO from this file.')
         if value.kind=='MRR' and po['number'].startswith(('4300','4600')):raise HTTPException(422,'MRR is not required for this PO family')
@@ -266,7 +266,7 @@ def submit(review_id:int,value:Approval,request:Request):
         # Original extraction remains immutable; corrections are retained in the audit.
         if value.text!=r['extracted']:
             c.execute('INSERT INTO audit(user_id,action,target) VALUES(?,?,?)',(request.state.user['id'],'upload:review_correction',json.dumps({'upload_id':review_id,'reviewed_text':value.text})))
-    return {'result':result}
+    return {'result':result,'state':state}
 
 class WorkbookApproval(BaseModel):
     kind:str

@@ -1,6 +1,7 @@
 """NUPCO GR acknowledgements. Always reconcile the immutable source in the upload transaction."""
 import re
 from collections import Counter
+from batch_dates import day, repair_inventory
 from datetime import date
 from fastapi import HTTPException
 from app import Invoice, Status, reserve_invoice, transition_invoice, business_today
@@ -50,6 +51,28 @@ def require(ok, message):
         raise HTTPException(409, 'GR · '+message)
 
 
+def match_batch(c, sku, batch, expiry):
+    def block(reason, **details):
+        raise HTTPException(409, dict(problem=reason, sku=sku, batch=batch, expiry=expiry, **details))
+
+    matches = c.execute("""SELECT id FROM batches
+        WHERE item_code=? AND upper(trim(batch_no))=upper(trim(?))""", (sku,batch)).fetchall()
+    if not matches:
+        # A suffix can identify a different lot. Never substitute a similar number.
+        similar = [r[0] for r in c.execute("""SELECT batch_no FROM batches WHERE item_code=?
+            AND substr(upper(trim(batch_no)),1,length(?))=upper(?) ORDER BY batch_no LIMIT 3""",
+            (sku,batch,batch))] if len(batch)>=5 else []
+        block('missing_batch', similar=similar)
+    if len(matches)>1:
+        block('ambiguous_batch')
+    bid = matches[0]['id']
+    repair_inventory(c,bid)
+    stock = c.execute('SELECT * FROM batches WHERE id=?',(bid,)).fetchone()
+    if day(stock['expiry_date']) != expiry:
+        block('expiry_conflict', inventory=stock['expiry_date'])
+    return stock
+
+
 def reconcile(c, gr, po, document, actor):
     from followup import split_receipt
     pid, ref = po['id'], gr['invoice']
@@ -64,9 +87,7 @@ def reconcile(c, gr, po, document, actor):
         lines = [r for r in c.execute('SELECT * FROM po_lines WHERE po_id=? AND upper(item_code)=?', (pid,sku))
                  if r['line_no'].strip().lstrip('0')==item['line']]
         require(len(lines)==1, f"Check PO line {item['line']} and {sku}")
-        stock = c.execute('SELECT * FROM batches WHERE item_code=? AND batch_no=?',
-                          (lines[0]['item_code'],batch)).fetchone()
-        require(stock and stock['expiry_date']==item['expiry'], f'Check batch and expiry · {sku} / {batch}')
+        stock = match_batch(c, lines[0]['item_code'], batch, item['expiry'])
         require(item['quantity']>0, 'Invalid quantity')
         wanted[lines[0]['id'],stock['id']] += item['quantity']
 

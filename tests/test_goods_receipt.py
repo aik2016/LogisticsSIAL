@@ -70,3 +70,21 @@ class ReceiptTest(unittest.TestCase):
             reconcile(self.c,self.g,self.po,self.doc,'tester')
         self.assertIsNone(parse(TEXT.replace('T-INV-2025-00011','')))
         self.assertIsNone(parse(TEXT.replace('1 of 1','1 of 2')))
+
+    def test_batch_suffix_is_only_a_suggestion(self):
+        self.c.execute("UPDATE batches SET batch_no='262607007E' WHERE id=?", (self.bid,))
+        self.g['items'][0]['batch']='262607007'
+        with self.assertRaises(HTTPException) as error:
+            reconcile(self.c,self.g,self.po,self.doc,'tester')
+        self.assertEqual(error.exception.detail['problem'],'missing_batch')
+        self.assertEqual(error.exception.detail['similar'],['262607007E'])
+        self.assertFalse(self.c.execute('SELECT 1 FROM gr_postings WHERE document=?',(self.doc,)).fetchone())
+
+    def test_expiry_conflict_and_retry(self):
+        self.c.execute("UPDATE batches SET expiry_date='2030-10-21' WHERE id=?", (self.bid,))
+        with self.assertRaises(HTTPException) as error:
+            reconcile(self.c,self.g,self.po,self.doc,'tester')
+        self.assertEqual(error.exception.detail['inventory'],'2030-10-21')
+        self.assertEqual(error.exception.detail['expiry'],'2030-10-20')
+        self.c.execute("UPDATE batches SET expiry_date='20.10.2030' WHERE id=?", (self.bid,))
+        self.apply()

@@ -72,7 +72,51 @@ function updateUploadPOSummary(){const selected=document.getElementById('upload-
 function toggleUploadPOChange(){const panel=document.getElementById('upload-po-change');panel.hidden=!panel.hidden;if(!panel.hidden)document.getElementById('upload-po-search').focus()}
 function filterUploadPOs(q){renderUploadPOs(q)}
 async function confirmUploadDelivery(id,outcome){try{const r=await api(`uploads/${id}/delivery`,'POST',{outcome});toast(r.result);await refresh();loadUploadHistory()}catch(e){toast(e.message)}}
-async function submitUploadReview(e){e.preventDefault();const f=e.target;const button=f.querySelector('button.primary');button.disabled=true;try{const r=await api(`uploads/${uploadCurrent.id}/submit`,'POST',{reconcile_attached:!!uploadCurrent.gr?.attached_only,kind:f.kind.value,po_id:Number(f.po_id.value),text:f.text.value});toast(r.result);uploadCurrent.state=r.result.startsWith('Review')?'needs_review':'completed';await refresh();loadUploadHistory()}catch(x){toast(x.message);button.disabled=false}}
+function receiptProblem(error){
+ const d=error.detail, ar=lang==='ar';
+ if(!d?.problem)return error.message;
+ const lot=d.sku+' / '+d.batch;
+ if(d.problem==='expiry_conflict'){
+   const stock=d.inventory||(ar?'غير مسجل':'missing');
+   return ar?`${lot} · صلاحية الإشعار ${d.expiry}، صلاحية المخزون ${stock}. تحقّق من تاريخ التشغيلة.`:
+     `${lot} · GR expiry ${d.expiry}. Inventory expiry ${stock}. Verify the batch date in Inventory.`;
+ }
+ if(d.problem==='ambiguous_batch')return lot+(ar?' · توجد عدة تشغيلات مطابقة.':' · Multiple matching inventory batches.');
+ const similar=d.similar?.length?(ar?' · أرقام مشابهة في المخزون ':' · Similar inventory numbers ')+d.similar.join(', '):'';
+ return lot+(ar?' · التشغيلة غير موجودة لهذا الصنف. تحقّق من رقمها في المخزون.':' · Batch missing for this item. Check its number in Inventory.')+similar;
+}
+async function submitUploadReview(e){
+ e.preventDefault();
+ const f=e.target,button=f.querySelector('button.primary'),record=uploadCurrent,kind=f.kind.value;
+ if(button.disabled)return;
+ button.disabled=true;
+ f.querySelector('[role=alert]')?.remove();
+ let r;
+ try{
+   r=await api(`uploads/${record.id}/submit`,'POST',{reconcile_attached:!!record.gr?.attached_only,kind,po_id:Number(f.po_id.value),text:f.text.value});
+ }catch(error){
+   button.disabled=false;
+   const alert=document.createElement('div');
+   alert.role='alert';
+   alert.className='full-invoice-check';
+   alert.textContent=(kind==='GR'?(lang==='ar'?'لم يتم تأكيد الاعتماد · ':'Approval unconfirmed · '):'')+receiptProblem(error);
+   const line=[...f.querySelectorAll('[data-gr-batch]')].find(x=>x.dataset.grBatch===error.detail?.batch && x.dataset.grSku===error.detail?.sku);
+   if(line)line.after(alert);else button.before(alert);
+   alert.scrollIntoView({block:'nearest'});
+   return;
+ }
+ record.state=r.state||(r.result.startsWith('Review')||r.result.startsWith('Awaiting')?'needs_review':'completed');
+ if(record.state==='completed'){
+   follow.completeUpload(record.id);
+   if(uploadCurrent?.id===record.id){
+     uploadCurrent=null;
+     document.getElementById('upload-review')?.replaceChildren();
+   }
+ }
+ toast(r.result);
+ if(!uploadCurrent || uploadCurrent===record)await refresh();
+ loadUploadHistory();
+}
 function previewNewUploadPO(){return previewPDFs({preventDefault(){},target:{files:{files:[uploadCurrent.file]}}})}
 async function reviewWorkbook(){const kind=document.getElementById('upload-review').querySelector('[name=workbook-kind]').value;sheetKind=kind;if(['payment','inventory'].includes(kind)){document.getElementById('special-preview').innerHTML=`<p class="hint">${kind==='payment'?'Paid records will be applied automatically when you submit this file.':'This replaces current Zarys free stock from your warehouse count; existing bookings remain reserved.'}</p><form onsubmit="submitSpecialWorkbook(event)">${kind==='inventory'?field('counted_at','Warehouse count time','datetime-local','required'):''}<button class="primary">Submit ${kind==='payment'?'payment update':'inventory count'}</button></form>`;return}return previewSeed({preventDefault(){},target:{kind:{value:kind},file:{files:[uploadCurrent.file]}}})}
 async function submitSpecialWorkbook(e){e.preventDefault();const button=e.target.querySelector('button');button.disabled=true;try{const r=await api(`uploads/${uploadCurrent.id}/workbook-submit`,'POST',{kind:sheetKind,counted_at:sheetKind==='inventory'?new Date(e.target.counted_at.value).toISOString():''});document.getElementById('special-preview').innerHTML=`<pre class="source-extract">${esc(JSON.stringify(r,null,2))}</pre>`;loadUploadHistory();toast('Workbook processed')}catch(x){toast(x.message);button.disabled=false}}

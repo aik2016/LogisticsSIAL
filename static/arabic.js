@@ -156,6 +156,8 @@
     'Documents on this PO': 'مستندات الأمر',
     'No documents attached yet': 'لا توجد مستندات مرفقة',
     'Partially delivered': 'تم التسليم جزئيًا',
+    'Delivered · GR attached': 'تم التسليم وإرفاق إشعار الاستلام',
+    'GR attached · balance outstanding': 'تم إرفاق إشعار الاستلام وتبقت كمية مستحقة',
     'GR attached': 'تم إرفاق GR',
     'GR already attached. The Upload Center will not ask for another GR.':
       'تم إرفاق GR ولن يطلب مركز الرفع نسخة أخرى.',

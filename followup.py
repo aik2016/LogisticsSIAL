@@ -552,6 +552,36 @@ def inspect(key: int, v: dict, request: Request, confirm: str = ""):
         return dict(saved=iid)
 
 
+def split_receipt(c, inv, lots):
+    iid = inv["id"]
+    parent = iid
+    iid = c.execute(
+        """INSERT INTO invoices(number,reference_number,po_id,status,asn_date,dispatched_at)
+        VALUES(?,?,?,?,?,?)""",
+        (
+            inv["number"] + "#RCV-" + secrets.token_hex(5),
+            inv["reference_number"],
+            inv["po_id"],
+            inv["status"],
+            inv["asn_date"],
+            inv["dispatched_at"],
+        ),
+    ).lastrowid
+    c.execute("INSERT INTO receipt_part VALUES(?,?)", (iid, parent))
+    for x in lots:
+        if not x["take"]:
+            continue
+        if x["take"] == x["quantity"]:
+            c.execute("UPDATE invoice_lines SET invoice_id=? WHERE id=?", (iid, x["id"]))
+        else:
+            c.execute("UPDATE invoice_lines SET quantity=quantity-? WHERE id=?", (x["take"], x["id"]))
+            c.execute(
+                "INSERT INTO invoice_lines(invoice_id,po_line_id,batch_id,quantity) VALUES(?,?,?,?)",
+                (iid, x["po_line_id"], x["batch_id"], x["take"]),
+            )
+    return iid
+
+
 def matched_gr(c):
     # A PO-level attachment alone cannot confirm any of its shipments.
     found = defaultdict(list)
@@ -613,31 +643,7 @@ def receive(iid: int, v: dict, request: Request):
             check(int(v.get("previous", -1)) == sum(x["quantity"] for x in lots), "balance")
         if amounts and any(x["take"] != x["quantity"] for x in lots):
             check(c.execute("SELECT 1 FROM appointment WHERE invoice=?", (iid,)).fetchone(), "review")
-            parent = iid
-            iid = c.execute(
-                """INSERT INTO invoices(number,reference_number,po_id,status,asn_date,dispatched_at)
-                VALUES(?,?,?,?,?,?)""",
-                (
-                    inv["number"] + "#RCV-" + secrets.token_hex(5),
-                    inv["reference_number"],
-                    inv["po_id"],
-                    inv["status"],
-                    inv["asn_date"],
-                    inv["dispatched_at"],
-                ),
-            ).lastrowid
-            c.execute("INSERT INTO receipt_part VALUES(?,?)", (iid, parent))
-            for x in lots:
-                if not x["take"]:
-                    continue
-                if x["take"] == x["quantity"]:
-                    c.execute("UPDATE invoice_lines SET invoice_id=? WHERE id=?", (iid, x["id"]))
-                else:
-                    c.execute("UPDATE invoice_lines SET quantity=quantity-? WHERE id=?", (x["take"], x["id"]))
-                    c.execute(
-                        "INSERT INTO invoice_lines(invoice_id,po_line_id,batch_id,quantity) VALUES(?,?,?,?)",
-                        (iid, x["po_line_id"], x["batch_id"], x["take"]),
-                    )
+            iid = split_receipt(c, inv, lots)
         if v.get("gr"):
             c.execute("INSERT INTO receipt_gr VALUES(?,?)", (iid, gr))
         transition_invoice(c, iid, Status(status="delivered", confirmed=True, when=v["received"]))

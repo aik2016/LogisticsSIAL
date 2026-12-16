@@ -1,5 +1,6 @@
 """Persisted upload review. Parsing is read-only; submission is explicit and idempotent."""
 import hashlib
+import goods_receipt
 import io
 import json
 import re
@@ -18,6 +19,9 @@ with db() as c:
       sha256 TEXT NOT NULL, content BLOB NOT NULL, extracted TEXT NOT NULL DEFAULT '',
       kind TEXT DEFAULT '', po_id INTEGER, state TEXT DEFAULT 'review', result TEXT DEFAULT '',
       created_at TEXT DEFAULT CURRENT_TIMESTAMP, UNIQUE(actor_id,sha256))''')
+    c.execute("""CREATE TABLE IF NOT EXISTS gr_postings (
+        number TEXT PRIMARY KEY, document INTEGER UNIQUE REFERENCES po_documents(id),
+        invoice INTEGER UNIQUE REFERENCES invoices(id), supplier_ref TEXT NOT NULL, posting_date TEXT NOT NULL)""")
     for table in ('upload_reviews','po_documents'):
         if 'deleted_at' not in [row['name'] for row in c.execute(f'PRAGMA table_info({table})')]:
             c.execute(f'ALTER TABLE {table} ADD COLUMN deleted_at TEXT')
@@ -33,6 +37,16 @@ def get_review(c,review_id,user):
     row=c.execute('SELECT * FROM upload_reviews WHERE id=?',(review_id,)).fetchone()
     if not row or row['deleted_at'] or (not user['is_admin'] and row['actor_id']!=user['id']):raise HTTPException(404,'Upload not found')
     return row
+
+
+def gr_preview(c,row):
+    gr=goods_receipt.parse(row['extracted'])
+    if gr:
+        gr['attached_only']=bool(row['state']=='completed' and row['kind']=='GR' and
+            c.execute("""SELECT 1 FROM po_documents WHERE sha256=? AND document_type='GR'
+                AND deleted_at IS NULL AND id NOT IN (SELECT document FROM receipt_gr)""",(row['sha256'],)).fetchone()
+            and not c.execute('SELECT 1 FROM gr_postings WHERE number=?',(gr['number'],)).fetchone())
+    return gr
 
 
 def upload_delivery(c,row):
@@ -126,7 +140,7 @@ async def preview_upload(request:Request,file:UploadFile=File(...), route:bool=F
         if row['deleted_at']:
             c.execute("UPDATE upload_reviews SET deleted_at=NULL,state='review',result='',filename=?,content=?,extracted=?,kind=?,po_id=? WHERE id=?",(filename,content,text,kind,po_id,row['id']))
             row=c.execute('SELECT * FROM upload_reviews WHERE id=?',(row['id'],)).fetchone()
-        return {'id':row['id'],'filename':filename,'kind':row['kind'],'po_id':row['po_id'],'text':row['extracted'],'state':row['state'],'workbook':workbook,'comparison':__import__('full_invoice').compare_full_invoice(text) if kind=='Full invoice' else None,'candidates':candidates,'references':sorted(refs) if not matches else sorted(matches)}
+        return {'gr':gr_preview(c,row) if not workbook else None,'id':row['id'],'filename':filename,'kind':row['kind'],'po_id':row['po_id'],'text':row['extracted'],'state':row['state'],'workbook':workbook,'comparison':__import__('full_invoice').compare_full_invoice(text) if kind=='Full invoice' else None,'candidates':candidates,'references':sorted(refs) if not matches else sorted(matches)}
 
 
 @app.get('/api/uploads/{review_id}')
@@ -134,7 +148,7 @@ def review_detail(review_id:int,request:Request):
     access(request)
     with db() as c:
         r=get_review(c,review_id,request.state.user)
-        return {**{k:r[k] for k in ('id','filename','kind','po_id','extracted','state','result')}, **upload_delivery(c,r), 'comparison':__import__('full_invoice').compare_full_invoice(r['extracted']) if r['kind']=='Full invoice' else None, 'candidates':[dict(x) for x in c.execute('SELECT id,number,region FROM pos WHERE id=?',(r['po_id'],))] if r['po_id'] else []}
+        return {'gr':gr_preview(c,r),**{k:r[k] for k in ('id','filename','kind','po_id','extracted','state','result')}, **upload_delivery(c,r), 'comparison':__import__('full_invoice').compare_full_invoice(r['extracted']) if r['kind']=='Full invoice' else None, 'candidates':[dict(x) for x in c.execute('SELECT id,number,region FROM pos WHERE id=?',(r['po_id'],))] if r['po_id'] else []}
 
 
 class DeliveryReply(BaseModel):
@@ -181,6 +195,7 @@ def source(review_id:int,request:Request):
 
 
 class Approval(BaseModel):
+    reconcile_attached:bool=False
     kind:str
     po_id:int
     text:str=Field(max_length=300000)
@@ -196,7 +211,8 @@ def submit(review_id:int,value:Approval,request:Request):
     with db() as c:
         c.execute('BEGIN IMMEDIATE')
         r=get_review(c,review_id,request.state.user)
-        if r['state']=='completed' and (value.kind!='Full invoice' or r['result'].startswith(('Booked ','Already booked'))):return {'result':r['result'],'duplicate':True}
+        retry_gr=value.kind=='GR' and value.reconcile_attached and (gr_preview(c,r) or {}).get('attached_only')
+        if r['state']=='completed' and not retry_gr and (value.kind!='Full invoice' or r['result'].startswith(('Booked ','Already booked'))):return {'result':r['result'],'duplicate':True}
         po=c.execute('SELECT * FROM pos WHERE id=?',(value.po_id,)).fetchone()
         if not po:raise HTTPException(422,'Choose an existing PO. For a new PO, use Create PO from this file.')
         if value.kind=='MRR' and po['number'].startswith(('4300','4600')):raise HTTPException(422,'MRR is not required for this PO family')
@@ -205,11 +221,21 @@ def submit(review_id:int,value:Approval,request:Request):
         if value.kind=='Full invoice':
             comparison=__import__('full_invoice').compare_full_invoice(value.text)
             if comparison['po'] and comparison['po']!=po['number']:raise HTTPException(409,'Full invoice PO number does not match selected PO')
-        existing=c.execute('SELECT id,po_id FROM po_documents WHERE sha256=? AND deleted_at IS NULL',(r['sha256'],)).fetchone()
+        existing=c.execute('SELECT id,po_id,document_type FROM po_documents WHERE sha256=? AND deleted_at IS NULL',(r['sha256'],)).fetchone()
+        gr=goods_receipt.parse(r['extracted']) if value.kind=='GR' else None
+        if gr:
+            permitted(request.state.user,'invoice_edit')
+            if value.text!=r['extracted']:
+                # Browser textareas normalize line endings and omit some control characters.
+                if value.text.split()!=r['extracted'].split():
+                    raise HTTPException(409,'Use the original GR text for automatic reconciliation')
         if existing:
             if existing['po_id']!=value.po_id:raise HTTPException(409,'This document is already attached to another PO')
             result='Already attached; no duplicate changes applied'
-            if value.kind=='Full invoice' and r['result'] not in ('', 'Document attached') and not r['result'].startswith(('Booked ','Review','Comparison matched')):
+            if gr and existing['document_type']=='GR' and not c.execute('SELECT 1 FROM receipt_gr WHERE document=?',(existing['id'],)).fetchone():
+                result=goods_receipt.reconcile(c,gr,po,existing['id'],request.state.user['username'])
+                record(c,request.state.user,'GR reconciled',result,value.po_id)
+            elif value.kind=='Full invoice' and r['result'] not in ('', 'Document attached') and not r['result'].startswith(('Booked ','Review','Comparison matched')):
                 result=r['result']
             elif value.kind=='Full invoice':
                 result=apply_full_invoice(c,existing['id'],value.po_id,value.text,request.state.user,comparison)
@@ -224,6 +250,10 @@ def submit(review_id:int,value:Approval,request:Request):
             try:
                 doc_id=c.execute('INSERT INTO po_documents(po_id,filename,stored_name,sha256,document_type) VALUES(?,?,?,?,?)',(value.po_id,r['filename'],stored,r['sha256'],value.kind)).lastrowid
                 result='Document attached'
+                if gr:
+                    result=goods_receipt.reconcile(c,gr,po,doc_id,request.state.user['username'])
+                elif value.kind=='GR':
+                    result='Document attached · GR quantities unverified'
                 if value.kind in ('ASN','Odoo Invoice'):
                     result=apply_evidence(c,doc_id,value.po_id,value.kind,value.text,request.state.user)
                 if value.kind=='Full invoice':result=apply_full_invoice(c,doc_id,value.po_id,value.text,request.state.user,comparison)
@@ -279,6 +309,8 @@ def delete_upload(review_id:int,request:Request):
         linked=c.execute('SELECT id,document_type,evidence FROM po_documents WHERE sha256=? AND deleted_at IS NULL',(review['sha256'],)).fetchall()
         if linked and not request.state.user['is_admin']:
             raise HTTPException(403,'An admin must remove a file already attached to a PO')
+        if any(c.execute('SELECT 1 FROM receipt_gr WHERE document=?',(d['id'],)).fetchone() for d in linked):
+            raise HTTPException(409,'This GR is linked to a recorded receipt')
         if any(d['document_type'] in ('ASN','Odoo Invoice') and d['evidence'] and 'Booked' in d['evidence'] for d in linked):
             raise HTTPException(409,'This file created a booking. Correct or return the booking before removing its evidence.')
         c.execute('UPDATE upload_reviews SET deleted_at=CURRENT_TIMESTAMP,state="deleted" WHERE id=?',(review_id,))

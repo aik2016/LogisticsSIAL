@@ -51,11 +51,16 @@ def workflow(c, po_id):
       'Partial RCV':(has_note or has_rcv,'Stamped delivery note attached' if has_note else 'Awaiting receiving evidence'),
       'GR':('GR' in types,'GR attached' if 'GR' in types else 'Awaiting GR'),
       'RCV':('RCV' in types,'RCV attached' if 'RCV' in types else 'Awaiting RCV')}
+    if 0<delivered<ordered:
+        progress['Delivery']=(False,f'Partially delivered · {delivered:,} / {ordered:,}')
+        if 'GR' in types:progress['GR']=(False,'GR attached · balance outstanding')
     manual={r['stage_key']:bool(r['done']) for r in c.execute('SELECT stage_key,done FROM po_workflow_checks WHERE po_id=?',(po_id,))}
     steps=[{'key':stage['key'],'name':stage['label'],'done':progress.get(stage['key'],(manual.get(stage['key'],False),''))[0],
             'detail':progress.get(stage['key'],(False,'Completed manually' if manual.get(stage['key']) else 'Awaiting update'))[1],
             'manual':stage['key'] not in progress} for stage in stage_config(c,po['kind'])]
-    if 'GR' in types:label='GR attached'
+    if 0<delivered<ordered:label='Partially delivered'
+    elif 'GR' in types and delivered and ordered and delivered>=ordered:label='Delivered · GR attached'
+    elif 'GR' in types:label='GR attached'
     elif delivered_evidence:label='Partially delivered' if delivered and ordered and delivered<ordered else 'Delivered'
     elif po['kind']=='marketplace' and has_note:label='Partial RCV documented'
     elif has_note:label='Delivery note · confirm receipt'

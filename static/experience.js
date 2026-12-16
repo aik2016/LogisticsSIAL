@@ -39,6 +39,28 @@ function renderAmendmentCard(entry){if(entry.error)return `<article class="amend
 applyAmendment=async function(index){const entry=amendmentResults.find(x=>x.index===index);if(!entry||entry.error||entry.applied )return toast('Choose an updated PO PDF first');const fd=new FormData();fd.set('file',entry.file);fd.set('fingerprint',entry.result.fingerprint);fd.set('reviewed','true');try{const result=await api('po-amendments/apply','POST',fd);entry.applied=true;toast('PO '+result.po_number+' updated. The previous version is archived.');await refresh();const target=document.getElementById('amendment-result');if(target)target.innerHTML=amendmentResults.map(renderAmendmentCard).join('')}catch(error){toast(error.message)}};
 const experienceShowUploadReview=showUploadReview;
 showUploadReview=function(){experienceShowUploadReview();const r=uploadCurrent;if(!r||r.workbook)return;const form=document.querySelector('#upload-review form');if(!form)return;const label=form.querySelector('textarea[name="text"]')?.closest('label');if(!label)return;const raw=label.querySelector('textarea');const details=document.createElement('details');details.className='raw-extraction';details.innerHTML='<summary>Show extracted text for correction</summary><p>Scan reading may contain errors. Confirm against the original document at left.</p>';label.replaceWith(details);details.append(label);const po=(data.pos||[]).find(p=>p.id===r.po_id),source=String(r.text||'');const isDelivery=r.kind==='Delivery Note'||/Delivery Note\s*\/\s*Partial Invoice/i.test(source);const isPO=r.kind==='PO'&&!!po;const summary=document.createElement('div');summary.className='upload-structured';summary.innerHTML=`<span class="experience-eyebrow">DOCUMENT REVIEW</span><h4>${isDelivery?'Partial receiving document':isPO?'Amended purchase order':esc(r.kind||'Document')} <span class="reading-status">Review source</span></h4><div class="reading-facts"><span><small>Matched PO</small><strong>${esc(po?.number||'Choose below')}</strong></span><span><small>Document type</small><strong>${esc(r.kind||'Not classified')}</strong></span></div>${isDelivery?'<p class="reading-help">For a marketplace PO, a stamped delivery note counts as partial RCV evidence. Review the received quantity on the original page; the scan text is only a fallback.</p>':isPO?'<p class="reading-help">Read the changes on page one, update this PO, and archive its earlier version.</p>':'<p class="reading-help">Review the original page. Open extracted text below only when a reading needs correction.</p>'}`;details.before(summary);raw.rows=7;
+ if(r.kind==='GR'){
+   const g=r.gr, ar=lang==='ar', tr=(en,arabic)=>ar?arabic:en;
+   const button=form.querySelector('button.primary');
+   raw.readOnly=true;
+   if(g){
+     const qty=g.items.reduce((sum,line)=>sum+line.quantity,0);
+     summary.innerHTML=`<h4 dir="ltr">GR ${esc(g.number)} · PO ${esc(g.po)}</h4>
+       <div class="reading-facts"><span><small>${tr('Sial invoice · Supplier Ref.','فاتورة سيال · مرجع المورد')}</small><strong dir="ltr">${esc(g.invoice)}</strong></span>
+       <span><small>${tr('Posting date','تاريخ القيد')}</small><strong>${esc(g.posting)}</strong></span></div>
+       ${g.items.map(x=>`<p><bdi>${esc(x.sku)}</bdi> · ${tr('Line','البند')} ${esc(x.line)} · <strong>${x.quantity.toLocaleString()} ${tr('pcs','قطعة')}</strong><br><small>${tr('Batch','التشغيلة')} <bdi>${esc(x.batch)}</bdi> · ${tr('Expiry','الصلاحية')} ${esc(x.expiry)}</small></p>`).join('')}
+       <strong>${tr('Total received','إجمالي المستلم')} · ${qty.toLocaleString()}</strong>
+       <p>${tr('Approval checks previous deliveries and updates only matched batches.','يتحقق الاعتماد من التسليمات السابقة ويحدّث التشغيلات المطابقة فقط.')}</p>`;
+     button.textContent=tr('Approve GR and reconcile','اعتماد ومطابقة الاستلام');
+   }else{
+     summary.textContent=tr('Unable to verify GR lines. Attachment only. Quantities will stay unchanged.','تعذر التحقق من البنود. إرفاق فقط دون تعديل الكميات.');
+     button.textContent=tr('Attach only','إرفاق فقط');
+   }
+   form.elements.kind.onchange=()=>{uploadCurrent.kind=form.elements.kind.value;showUploadReview()};
+   if(g?.attached_only)button.disabled=false;
+   form.querySelector('p.hint')?.remove();
+   if(button.disabled)button.textContent=tr('Already submitted','تم الإرسال مسبقاً');
+ }
  if(r.kind==='PO'&&!po&&can('pos_edit')){const create=form.closest('section').querySelector('button[onclick*=previewNewUploadPO]');if(create){create.className='primary';create.textContent=lang==='ar'?'مراجعة أمر شراء جديد':'Review new PO';form.before(create);form.hidden=true}}if(isPO&&user.is_admin){const submit=form.querySelector('button.primary');if(submit){submit.type='button';submit.textContent='Read PO changes';submit.onclick=previewReviewAmendment;submit.disabled=false}const result=document.createElement('div');result.id='review-amendment-result';form.append(result);if(r.po_id)queueMicrotask(previewReviewAmendment)}
 };
 async function previewReviewAmendment(){const host=document.getElementById('review-amendment-result'),file=uploadCurrent?.file;if(!host||!file)return toast('Choose the PDF again');host.innerHTML='<p>Reading the first-page change table…</p>';const fd=new FormData();fd.set('file',file);try{const result=await api('po-amendments/preview','POST',fd);amendmentResults=[{file,result,index:0}];host.innerHTML=renderAmendmentCard(amendmentResults[0]);host.scrollIntoView({behavior:'smooth',block:'nearest'})}catch(e){host.innerHTML=`<p class="reading-warning">${esc(e.message)}</p>`}}

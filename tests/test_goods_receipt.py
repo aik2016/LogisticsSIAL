@@ -1,0 +1,72 @@
+import os
+import tempfile
+import unittest
+from fastapi import HTTPException
+os.environ.setdefault('LOGISTICS_DB',tempfile.mktemp())
+import app
+from goods_receipt import parse, reconcile
+from po_workflow import workflow
+
+TEXT="""5002000011
+Page 1 of 1
+Posting date PO No.
+2025-01-01 4600123456
+Plant Info Supplier Ref.
+MOH Riyadh T-INV-2025-00011
+Storage.Loc. Info WMS Ref.
+A-777777-666666
+Trade Item No. Qty UOM
+1 10 1234567891234 100 EA 1.00 100 ABC 2030-10-20
+RIM-75
+2 20 20041 Delivery Charges 1 AU 0.000 0
+"""
+
+
+class ReceiptTest(unittest.TestCase):
+    def setUp(self):
+        ctx=app.db()
+        self.c=c=ctx.__enter__()
+        self.addCleanup(ctx.__exit__,None,None,None)
+        c.execute('BEGIN')
+        self.addCleanup(c.rollback)
+        self.g=parse(TEXT)
+        c.execute("INSERT OR IGNORE INTO items(code) VALUES('RIM-75')")
+        self.bid=c.execute("INSERT INTO batches(item_code,batch_no,quantity,expiry_date) VALUES('RIM-75','ABC',300,'2030-10-20')").lastrowid
+        self.pid=c.execute("INSERT INTO pos(number,kind) VALUES('4600123456','tender')").lastrowid
+        self.po=c.execute('SELECT * FROM pos WHERE id=?',(self.pid,)).fetchone()
+        self.line=c.execute("INSERT INTO po_lines(po_id,line_no,item_code,quantity,due_date) VALUES(?,'00010','RIM-75',200,'2026-01-01')",(self.pid,)).lastrowid
+        self.doc=c.execute("INSERT INTO po_documents(po_id,filename,stored_name,document_type) VALUES(?,'sample.pdf','sample.pdf','GR')",(self.pid,)).lastrowid
+
+    def book(self,q):
+        return app.reserve_invoice(app.Invoice(number=self.g['invoice'],po_id=self.pid,lines=[
+            dict(po_line_id=self.line,batch_id=self.bid,quantity=q)]),self.c,reviewed_asn=True)['id']
+
+    def apply(self):
+        reconcile(self.c,self.g,self.po,self.doc,'tester')
+        self.assertEqual(self.c.execute('SELECT quantity FROM batches WHERE id=?',(self.bid,)).fetchone()[0],200)
+        self.assertEqual(workflow(self.c,self.pid)['remaining'],100)
+
+    def test_direct_and_duplicate(self):
+        self.assertEqual(self.g['invoice'],'T-INV-2025-00011')
+        self.assertEqual(len(self.g['items']),1)
+        self.apply()
+        with self.assertRaises(HTTPException):
+            reconcile(self.c,self.g,self.po,self.doc+1,'tester')
+
+    def test_partial_booking(self):
+        self.book(200)
+        self.apply()
+        self.assertEqual(workflow(self.c,self.pid)['booked'],100)
+
+    def test_previously_delivered(self):
+        iid=self.book(100)
+        app.transition_invoice(self.c,iid,app.Status(status='delivered',confirmed=True))
+        self.apply()
+        self.assertEqual(self.c.execute('SELECT status FROM invoices WHERE id=?',(iid,)).fetchone()[0],'gr_issued')
+
+    def test_mismatch(self):
+        self.g['items'][0]['expiry']='2030-10-21'
+        with self.assertRaises(HTTPException):
+            reconcile(self.c,self.g,self.po,self.doc,'tester')
+        self.assertIsNone(parse(TEXT.replace('T-INV-2025-00011','')))
+        self.assertIsNone(parse(TEXT.replace('1 of 1','1 of 2')))

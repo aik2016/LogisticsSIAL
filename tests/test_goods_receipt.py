@@ -71,13 +71,29 @@ class ReceiptTest(unittest.TestCase):
         self.assertIsNone(parse(TEXT.replace('T-INV-2025-00011','')))
         self.assertIsNone(parse(TEXT.replace('1 of 1','1 of 2')))
 
-    def test_batch_suffix_is_only_a_suggestion(self):
+    def test_numeric_gr_matches_existing_e_booking(self):
         self.c.execute("UPDATE batches SET batch_no='262607007E' WHERE id=?", (self.bid,))
+        self.g['items'][0]['batch']='262607007'
+        self.book(100)
+        self.apply()
+        self.assertEqual(self.g['items'][0]['batch'],'262607007')
+        self.assertEqual(workflow(self.c,self.pid)['booked'],0)
+
+    def test_exact_lot_wins_and_expiry_is_checked(self):
+        self.c.execute("UPDATE batches SET batch_no='262607007E' WHERE id=?", (self.bid,))
+        self.g['items'][0]['batch']='262607007'
+        self.c.execute("INSERT INTO batches(item_code,batch_no,quantity,expiry_date) VALUES('RIM-75','262607007',300,'2031-10-20')")
+        with self.assertRaises(HTTPException) as error:
+            reconcile(self.c,self.g,self.po,self.doc,'tester')
+        self.assertEqual(error.exception.detail['problem'],'expiry_conflict')
+
+    def test_other_suffix_is_only_a_suggestion(self):
+        self.c.execute("UPDATE batches SET batch_no='262607007B' WHERE id=?", (self.bid,))
         self.g['items'][0]['batch']='262607007'
         with self.assertRaises(HTTPException) as error:
             reconcile(self.c,self.g,self.po,self.doc,'tester')
         self.assertEqual(error.exception.detail['problem'],'missing_batch')
-        self.assertEqual(error.exception.detail['similar'],['262607007E'])
+        self.assertEqual(error.exception.detail['similar'],['262607007B'])
         self.assertFalse(self.c.execute('SELECT 1 FROM gr_postings WHERE document=?',(self.doc,)).fetchone())
 
     def test_expiry_conflict_and_retry(self):

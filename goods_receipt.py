@@ -51,14 +51,25 @@ def require(ok, message):
         raise HTTPException(409, 'GR · '+message)
 
 
+def batch_candidates(c, sku, batch):
+    # NUPCO GRs can omit the terminal E. Prefer the literal inventory lot.
+    def lookup(code):
+        return c.execute("""SELECT id,batch_no,expiry_date FROM batches
+            WHERE item_code=? AND upper(trim(batch_no))=upper(trim(?))""",
+            (sku,code)).fetchall()
+
+    matches = lookup(batch)
+    if not matches and re.fullmatch(r'[0-9]+',batch):
+        matches = lookup(batch+'E')
+    return matches
+
+
 def match_batch(c, sku, batch, expiry):
     def block(reason, **details):
         raise HTTPException(409, dict(problem=reason, sku=sku, batch=batch, expiry=expiry, **details))
 
-    matches = c.execute("""SELECT id FROM batches
-        WHERE item_code=? AND upper(trim(batch_no))=upper(trim(?))""", (sku,batch)).fetchall()
+    matches = batch_candidates(c,sku,batch)
     if not matches:
-        # A suffix can identify a different lot. Never substitute a similar number.
         similar = [r[0] for r in c.execute("""SELECT batch_no FROM batches WHERE item_code=?
             AND substr(upper(trim(batch_no)),1,length(?))=upper(?) ORDER BY batch_no LIMIT 3""",
             (sku,batch,batch))] if len(batch)>=5 else []

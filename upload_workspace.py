@@ -42,6 +42,10 @@ def get_review(c,review_id,user):
 def gr_preview(c,row):
     gr=goods_receipt.parse(row['extracted'])
     if gr:
+        for item in gr['items']:
+            matches=goods_receipt.batch_candidates(c,item['sku'],item['batch'])
+            if len(matches)==1 and goods_receipt.day(matches[0]['expiry_date'])==item['expiry']:
+                item['inventory_batch']=matches[0]['batch_no']
         gr['attached_only']=bool(row['state']=='completed' and row['kind']=='GR' and
             c.execute("""SELECT 1 FROM po_documents WHERE sha256=? AND document_type='GR'
                 AND deleted_at IS NULL AND id NOT IN (SELECT document FROM receipt_gr)""",(row['sha256'],)).fetchone()

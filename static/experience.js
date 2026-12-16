@@ -48,7 +48,7 @@ showUploadReview=function(){experienceShowUploadReview();const r=uploadCurrent;i
      summary.innerHTML=`<h4 dir="ltr">GR ${esc(g.number)} · PO ${esc(g.po)}</h4>
        <div class="reading-facts"><span><small>${tr('Sial invoice · Supplier Ref.','فاتورة سيال · مرجع المورد')}</small><strong dir="ltr">${esc(g.invoice)}</strong></span>
        <span><small>${tr('Posting date','تاريخ القيد')}</small><strong>${esc(g.posting)}</strong></span></div>
-       ${g.items.map(x=>`<p data-gr-batch="${esc(x.batch)}" data-gr-sku="${esc(x.sku)}"><bdi>${esc(x.sku)}</bdi> · ${tr('Line','البند')} ${esc(x.line)} · <strong>${x.quantity.toLocaleString()} ${tr('pcs','قطعة')}</strong><br><small>${tr('Batch','التشغيلة')} <bdi>${esc(x.batch)}</bdi> · ${tr('Expiry','الصلاحية')} ${esc(x.expiry)}</small></p>`).join('')}
+       ${g.items.map(x=>`<p data-gr-batch="${esc(x.batch)}" data-gr-sku="${esc(x.sku)}"><bdi>${esc(x.sku)}</bdi> · ${tr('Line','البند')} ${esc(x.line)} · <strong>${x.quantity.toLocaleString()} ${tr('pcs','قطعة')}</strong><br><small>${tr('Batch','التشغيلة')} <bdi>${esc(x.batch)}</bdi>${x.inventory_batch && x.inventory_batch!==x.batch ? ` · ${tr('Inventory batch','تشغيلة المخزون')} <strong><bdi>${esc(x.inventory_batch)}</bdi></strong>` : ''} · ${tr('Expiry','الصلاحية')} ${esc(x.expiry)}</small></p>`).join('')}
        <strong>${tr('Total received','إجمالي المستلم')} · ${qty.toLocaleString()}</strong>
        <p>${tr('Approval checks previous deliveries and updates only matched batches.','يتحقق الاعتماد من التسليمات السابقة ويحدّث التشغيلات المطابقة فقط.')}</p>`;
      button.textContent=tr('Approve GR and reconcile','اعتماد ومطابقة الاستلام');

@@ -48,6 +48,17 @@ def init_db():
         CREATE TABLE IF NOT EXISTS pos (id INTEGER PRIMARY KEY, number TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, customer TEXT DEFAULT '', customer_po TEXT DEFAULT '', address TEXT DEFAULT '', region TEXT DEFAULT '', value REAL DEFAULT 0, status TEXT DEFAULT 'open', overdue_reason TEXT DEFAULT '', notes TEXT DEFAULT '');
         CREATE TABLE IF NOT EXISTS po_lines (id INTEGER PRIMARY KEY, po_id INTEGER NOT NULL REFERENCES pos(id), line_no TEXT NOT NULL, item_code TEXT NOT NULL REFERENCES items(code), quantity INTEGER NOT NULL CHECK(quantity>0), due_date TEXT NOT NULL, address TEXT DEFAULT '', UNIQUE(po_id,line_no));
         CREATE TABLE IF NOT EXISTS invoices (id INTEGER PRIMARY KEY, number TEXT NOT NULL UNIQUE, po_id INTEGER NOT NULL REFERENCES pos(id), status TEXT NOT NULL DEFAULT 'booked', asn_number TEXT DEFAULT '', asn_date TEXT DEFAULT '', asn_link TEXT DEFAULT '', asn_remarks TEXT DEFAULT '', dispatched_at TEXT, delivered_at TEXT, gr_at TEXT, uploaded_at TEXT, payment_status TEXT DEFAULT 'waiting', payment_reason TEXT DEFAULT '', value REAL DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS open_qty_history (
+            id INTEGER PRIMARY KEY, po_id INTEGER NOT NULL,line_id INTEGER NOT NULL,sku TEXT NOT NULL,
+            previous INTEGER NOT NULL, target INTEGER NOT NULL, baseline INTEGER NOT NULL,
+            reason TEXT NOT NULL, actor TEXT NOT NULL, created TEXT DEFAULT CURRENT_TIMESTAMP,
+            active INTEGER NOT NULL DEFAULT 1);
+        CREATE UNIQUE INDEX IF NOT EXISTS active_open_qty ON open_qty_history(line_id) WHERE active=1;
+        CREATE TRIGGER IF NOT EXISTS reset_open_qty AFTER UPDATE OF quantity,item_code ON po_lines
+            WHEN NEW.quantity<>OLD.quantity OR NEW.item_code<>OLD.item_code
+            BEGIN UPDATE open_qty_history SET active=0 WHERE line_id=OLD.id; END;
+        CREATE TRIGGER IF NOT EXISTS retire_open_qty AFTER DELETE ON po_lines
+            BEGIN UPDATE open_qty_history SET active=0 WHERE line_id=OLD.id; END;
         CREATE TABLE IF NOT EXISTS invoice_lines (id INTEGER PRIMARY KEY, invoice_id INTEGER NOT NULL REFERENCES invoices(id), po_line_id INTEGER NOT NULL REFERENCES po_lines(id), batch_id INTEGER NOT NULL REFERENCES batches(id), quantity INTEGER NOT NULL CHECK(quantity>0));
         CREATE TABLE IF NOT EXISTS issues (id INTEGER PRIMARY KEY, po_id INTEGER REFERENCES pos(id), invoice_id INTEGER REFERENCES invoices(id), type TEXT NOT NULL, description TEXT NOT NULL, ticket_no TEXT DEFAULT '', status TEXT DEFAULT 'open', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
         CREATE TABLE IF NOT EXISTS tasks (id INTEGER PRIMARY KEY, title TEXT NOT NULL, assigned_to TEXT NOT NULL, po_id INTEGER REFERENCES pos(id), due_date TEXT, status TEXT DEFAULT 'open', details TEXT DEFAULT '');
@@ -119,7 +130,7 @@ def missing(message):
     raise HTTPException(400, message)
 
 
-def outstanding_by_line(c, lines):
+def outstanding_by_line(c, lines, returns=None):
     """Allocate report balances to the latest due lines, then account for new deliveries."""
     snapshots={(r['po_id'],r['item_code']):r['remaining_qty'] for r in rows(c,"SELECT po_id,item_code,remaining_qty FROM po_remaining_snapshot WHERE source_name NOT LIKE 'amended PO %'")}
     regional=rows(c,'''SELECT p.id po_id,r.item_text,r.left_qty,r.planned_qty FROM regional_po_rows r
@@ -152,6 +163,11 @@ def outstanding_by_line(c, lines):
         else:
             for line in group:result[line['id']]=max(0,line['quantity']-(line.get('delivered_qty') or 0)-(line.get('cancelled_qty') or 0))
     po_ids={line['po_id'] for line in lines}
+    edits={r['line_id']:r for r in rows(c,'SELECT * FROM open_qty_history WHERE active=1')}
+    for line in lines:
+        edit=edits.get(line['id'])
+        if edit and edit['po_id']==line['po_id'] and edit['sku']==line['item_code']:
+            result[line['id']]=edit['baseline']-(line.get('delivered_qty') or 0)-(line.get('cancelled_qty') or 0)
     returned=rows(c,"""SELECT invoice_id,batch_id,SUM(quantity) quantity FROM movements
         WHERE type='return' GROUP BY invoice_id,batch_id""")
     for entry in returned:
@@ -164,6 +180,12 @@ def outstanding_by_line(c, lines):
             quantity-=allocated
             if line['po_id'] in po_ids and line['po_line_id'] in result:
                 result[line['po_line_id']]+=allocated
+                if returns is not None:
+                    lid=line['po_line_id']
+                    returns[lid]=returns.get(lid,0)+allocated
+    for line in lines:
+        key=line['id']
+        result[key]=max(0,result[key])
     return result
 
 
@@ -263,7 +285,7 @@ class Task(BaseModel):
     details: str = ''
 
 
-RELEASE='20261217-gr.3'
+RELEASE='20261217-live.1'
 
 @app.get('/release')
 def release():
@@ -340,72 +362,57 @@ def dashboard_data():
            l.id,l.line_no,l.item_code,l.quantity,l.quantity ordered_qty,l.cancelled_qty,l.due_date,
            COALESCE((SELECT SUM(il.quantity) FROM invoice_lines il JOIN invoices i ON i.id=il.invoice_id WHERE il.po_line_id=l.id AND i.status IN ('delivered','gr_issued','uploaded','paid')),0) delivered_qty
            FROM po_lines l JOIN pos p ON p.id=l.po_id''')
-        remaining=outstanding_by_line(c,due_lines)
+        returns={}
+        remaining=outstanding_by_line(c,due_lines,returns)
+        net_delivered={l['id']:max(0,l['delivered_qty']-returns.get(l['id'],0)) for l in due_lines}
         status_by_id = {p['id']:p for p in pos}
-        reminders=[];urgent=[]
         po_remaining={}
         for line in due_lines:
-            parent=status_by_id[line['po_id']]
             line['outstanding_qty']=remaining[line['id']]
-            po_remaining[line['po_id']]=po_remaining.get(line['po_id'],0)+line['outstanding_qty']
-            if not line['outstanding_qty']: continue
-            line['days_to_due']=(date.fromisoformat(line['due_date'])-today).days
-            line['source_status']=parent['source_status']
-            line['urgent']=line['days_to_due']<0
-            if line['urgent']:urgent.append(line)
-            if 0 <= line['days_to_due'] <= 14:reminders.append(line)
+            pid=line['po_id']
+            po_remaining[pid]=po_remaining.get(pid,0)+line['outstanding_qty']
+        corrected={r[0] for r in c.execute('SELECT DISTINCT po_id FROM open_qty_history WHERE active=1')}
         reserved_by_po={row['po_id']:row['qty'] for row in rows(c,"""SELECT i.po_id,SUM(l.quantity) qty FROM invoices i
             JOIN invoice_lines l ON l.invoice_id=i.id WHERE i.status IN ('booked','dispatched') GROUP BY i.po_id""")}
         for p in pos:
-            if c.execute('SELECT 1 FROM po_remaining_snapshot WHERE po_id=? LIMIT 1',(p['id'],)).fetchone():
-                p['delivered_qty']=max(0,(p['ordered_qty'] or 0)-po_remaining.get(p['id'],0))
             p['remaining_qty']=po_remaining.get(p['id'],0)
             p['booked_qty']=reserved_by_po.get(p['id'],0)
             p['unbooked_qty']=max(0,p['remaining_qty']-p['booked_qty'])
-
-            p['is_outstanding']=bool(p['unbooked_qty']>0 and (p['number'] in regional_pos or p['added_from_pdf']) and not p['archived'] and p['status']!='dispatched')
-            if p['number'] in ('4600137745','4600163415'): p['is_outstanding']=False
-            p['urgent']=any(x['po_id']==p['id'] for x in urgent)
-            p['reminder']=any(x['po_id']==p['id'] for x in reminders)
-        if region_rows:
-            by_number={p['number']:p for p in pos}
-            live_ids={r[0] for r in c.execute("SELECT DISTINCT po_id FROM po_status_events WHERE status='due_rescheduled'")}
-            live_ids.update(p['id'] for p in pos if p['added_from_pdf'] and p['number'] not in regional_pos)
-            live_ids.intersection_update(p['id'] for p in pos if p['is_outstanding'])
-            reminders=[x for x in reminders if x['po_id'] in live_ids]
-            urgent=[x for x in urgent if x['po_id'] in live_ids]
-            for regional in region_rows:
-                parent=by_number.get(regional['po_number'])
-                raw_date=str(regional['due_date'] or '')[:10]
-                try:days=(date.fromisoformat(raw_date)-today).days
-                except ValueError:continue
-                if not parent or parent['id'] in live_ids:continue
-                if not parent['due_date'] or raw_date<parent['due_date']:parent['due_date']=raw_date
-                quantity_text=str(regional['left_qty'] or regional['planned_qty'] or '0').replace(',','')
-                try:quantity=int(float(quantity_text))
-                except ValueError:quantity=0
-                if quantity<=0 or not parent['is_outstanding']:continue
-                item={'po_id':parent['id'],'number':parent['number'],'item_code':regional['item_text'],
-                      'ordered_qty':quantity,'delivered_qty':0,'region':regional['region'],
-                      'due_date':raw_date,'days_to_due':days,'source_status':regional['status']}
-                if days<0:urgent.append(item)
-                elif days<=14:reminders.append(item)
-            for p in pos:
-                p['urgent']=any(x['po_id']==p['id'] for x in urgent)
-                p['reminder']=any(x['po_id']==p['id'] for x in reminders)
+            tracked=p['number'] in regional_pos or p['added_from_pdf'] or p['id'] in corrected or p['booked_qty'] or not regional_pos
+            p['is_pending']=bool(tracked and p['remaining_qty'] and not p['archived']
+                and p['status'] not in ('paid','cancelled') and p['number'] not in ('4600137745','4600163415'))
+            p['is_outstanding']=p['is_pending'] and p['unbooked_qty']>0 and p['status']!='dispatched'
+            p['urgent']=p['reminder']=False
+            if p['is_pending']:p['due_date']=None
+        urgent=[];reminders=[]
+        for line in due_lines:
+            p=status_by_id[line['po_id']]
+            if not p['is_pending'] or not line['outstanding_qty']:continue
+            due=line['due_date']
+            if not due:continue
+            days=(date.fromisoformat(due)-today).days
+            if not p['due_date'] or due<p['due_date']:
+                p['due_date']=due
+                p['days_to_due']=days
+            line.update(days_to_due=days,urgent=days<0,source_status=p['source_status'])
+            if days<0:
+                urgent.append(line)
+                p['urgent']=True
+            elif days<=14:
+                reminders.append(line)
+                p['reminder']=True
         batch_rows=rows(c,'''SELECT b.*,b.quantity-COALESCE((SELECT SUM(il.quantity) FROM invoice_lines il JOIN invoices i ON i.id=il.invoice_id WHERE il.batch_id=b.id AND i.status IN ('booked','dispatched')),0) free_quantity FROM batches b ORDER BY b.id DESC''')
         for batch in batch_rows:
             batch["date_review"] = not valid_pair(batch["mfg_date"],batch["expiry_date"])
-        for po in pos:
-            if po['delivered_qty'] and not c.execute('SELECT 1 FROM po_remaining_snapshot WHERE po_id=?',(po['id'],)).fetchone():
-                returned=c.execute("SELECT COALESCE(SUM(m.quantity),0) FROM movements m JOIN invoices i ON i.id=m.invoice_id WHERE i.po_id=? AND m.type='return'",(po['id'],)).fetchone()[0]
-                po['delivered_qty']=max(0,po['delivered_qty']-returned)
-        return {'pos':pos,'stock':stock,'batches':batch_rows, 'invoices':invoices,
+        for line in due_lines:
+            po=status_by_id[line['po_id']]
+            po['delivered_qty']=max(0,(po['delivered_qty'] or 0)-returns.get(line['id'],0))
+        return {'today':today.isoformat(),'pos':pos,'stock':stock,'batches':batch_rows, 'invoices':invoices,
                 'issues':rows(c,'SELECT * FROM issues ORDER BY id DESC'), 'tasks':rows(c,'SELECT * FROM tasks ORDER BY id DESC'),
                 'shipment_history':rows(c,"""SELECT e.po_id,e.status,e.reason,e.created_at,COALESCE(u.username,'') actor
                     FROM po_status_events e LEFT JOIN users u ON u.id=e.user_id
                     WHERE e.status IN ('booked','with_warehouse','returned_to_accountant','dispatched','due_rescheduled') ORDER BY e.id DESC"""),
-                 'lines':[dict(line,outstanding_qty=remaining.get(line['id'])) for line in rows(c,"""SELECT l.*,p.number po_number,i.pcs_per_box,i.boxes_per_pallet,COALESCE(r.qty,0) reserved_qty
+                 'lines':[dict(line,outstanding_qty=remaining.get(line['id']),received_qty=net_delivered[line['id']]) for line in rows(c,"""SELECT l.*,p.number po_number,i.pcs_per_box,i.boxes_per_pallet,COALESCE(r.qty,0) reserved_qty
                     FROM po_lines l JOIN pos p ON p.id=l.po_id JOIN items i ON i.code=l.item_code
                     LEFT JOIN (SELECT il.po_line_id,SUM(il.quantity) qty FROM invoice_lines il
                     JOIN invoices v ON v.id=il.invoice_id WHERE v.status IN ('booked','dispatched')
@@ -658,7 +665,7 @@ def reports():
     dashboard=dashboard_data()
     pos=dashboard['pos']
     metrics={'all_po_value':sum(p['value'] or 0 for p in pos),
-             'outstanding_value':sum((p['value'] or 0)*(p['remaining_qty'] or 0)/(p['ordered_qty'] or 1) for p in pos if p['is_outstanding']),
+             'outstanding_value':sum((p['value'] or 0)*(p['remaining_qty'] or 0)/(p['ordered_qty'] or 1) for p in pos if p['is_pending']),
              'paid_value':sum(p['paid_amount'] or 0 for p in pos),
              'marketplace_value':sum(p['value'] or 0 for p in pos if p['kind']=='marketplace'),
              'tender_value':sum(p['value'] or 0 for p in pos if p['kind']!='marketplace'),

@@ -104,3 +104,15 @@ class ReceiptTest(unittest.TestCase):
         self.assertEqual(error.exception.detail['expiry'],'2030-10-20')
         self.c.execute("UPDATE batches SET expiry_date='20.10.2030' WHERE id=?", (self.bid,))
         self.apply()
+
+    def test_receipt_after_balance_correction(self):
+        self.book(100)
+        self.c.execute("""INSERT INTO open_qty_history(po_id,line_id,sku,previous,target,baseline,reason,actor)
+                          VALUES(?,?,'RIM-75',200,150,150,'verified','test')""",(self.pid,self.line))
+        self.assertEqual(workflow(self.c,self.pid)['remaining'],150)
+        reconcile(self.c,self.g,self.po,self.doc,'tester')
+        result=workflow(self.c,self.pid)
+        self.assertEqual((result['remaining'],result['delivered'],result['booked']),(50,100,0))
+        self.c.execute("UPDATE po_lines SET quantity=300 WHERE id=?",(self.line,))
+        self.assertEqual(workflow(self.c,self.pid)['remaining'],200)
+        self.assertEqual(self.c.execute('SELECT active FROM open_qty_history WHERE line_id=?',(self.line,)).fetchone()[0],0)

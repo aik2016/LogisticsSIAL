@@ -1,8 +1,8 @@
 """One read model for PO progress, documents and shipment quantities."""
 import json
 from fastapi import HTTPException, Request
-from pydantic import BaseModel
-from app import app, db, rows
+from pydantic import BaseModel, StrictInt
+from app import app, db, rows, outstanding_by_line
 
 STAGE_NAMES={'PO':'PO','ASN':'ASN','Dispatched':'Dispatched','Delivery':'Delivered',
              'Partial RCV':'Partial RCV','GR':'GR issued','RCV':'RCV'}
@@ -22,6 +22,52 @@ def stage_config(c,kind):
     return [{'key':value,'label':STAGE_NAMES[value]} if isinstance(value,str) else value for value in values]
 
 
+def open_lines(c,po_id):
+    lines=rows(c,"""SELECT l.*,
+        coalesce(sum(CASE WHEN i.status IN ('booked','dispatched') THEN il.quantity END),0) reserved,
+        coalesce(sum(CASE WHEN i.status IN ('delivered','gr_issued','uploaded','paid') THEN il.quantity END),0) delivered_qty
+        FROM po_lines l LEFT JOIN invoice_lines il ON il.po_line_id=l.id
+        LEFT JOIN invoices i ON i.id=il.invoice_id WHERE l.po_id=? GROUP BY l.id ORDER BY l.due_date,l.id""",(po_id,))
+    returns={}
+    remaining=outstanding_by_line(c,lines,returns)
+    for line in lines:
+        received=max(0,line['delivered_qty']-returns.get(line['id'],0))
+        line.update(received=received,remaining=remaining[line['id']],
+                    ceiling=max(0,line['quantity']-(line['cancelled_qty'] or 0)-received))
+    return lines
+
+
+class OpenQuantity(BaseModel):
+    previous: StrictInt
+    quantity: StrictInt
+    reason: str
+    sku: str
+
+
+@app.post('/api/pos/{po_id}/lines/{line_id}/open-quantity')
+def correct_open(po_id:int,line_id:int,value:OpenQuantity,request:Request):
+    user=request.state.user
+    if not user['is_admin']:raise HTTPException(403,'Admin only')
+    reason=value.reason.strip()
+    if not 1<=len(reason)<=500:raise HTTPException(422,'Enter a reason (1–500 characters)')
+    with db() as c:
+        c.execute('BEGIN IMMEDIATE')
+        po=c.execute('SELECT * FROM pos WHERE id=?',(po_id,)).fetchone()
+        line=next((x for x in open_lines(c,po_id) if x['id']==line_id),None)
+        if not line:raise HTTPException(404,'Unknown PO line')
+        if po['archived'] or po['status'] in ('paid','cancelled'):raise HTTPException(409,'Closed PO')
+        if line['remaining']!=value.previous or line['item_code']!=value.sku:
+            raise HTTPException(409,'Balance changed. Refresh before editing.')
+        if not line['reserved']<=value.quantity<=line['ceiling']:
+            raise HTTPException(409,'Check reservations and remaining undelivered quantity')
+        if value.quantity==value.previous:raise HTTPException(422,'Quantity unchanged')
+        baseline=value.quantity+line['received']+(line['cancelled_qty'] or 0)
+        c.execute('UPDATE open_qty_history SET active=0 WHERE line_id=?',(line_id,))
+        c.execute("""INSERT INTO open_qty_history(po_id,line_id,sku,previous,target,baseline,reason,actor)
+            VALUES(?,?,?,?,?,?,?,?)""",(po_id,line_id,value.sku,value.previous,value.quantity,baseline,reason,user['username']))
+        return {'remaining':value.quantity}
+
+
 def workflow(c, po_id):
     po=c.execute('SELECT id,number,status,region,kind FROM pos WHERE id=?',(po_id,)).fetchone()
     if not po:raise HTTPException(404,'PO not found')
@@ -39,6 +85,9 @@ def workflow(c, po_id):
         WHERE i.po_id=? AND i.status IN ('booked','dispatched')),0) booked
       FROM po_lines l WHERE l.po_id=?''',(po_id,po_id,po_id)).fetchone()
     ordered=int(totals['ordered']);delivered=int(totals['delivered']);booked=int(totals['booked'])
+    lines=open_lines(c,po_id)
+    remaining=sum(l['remaining'] for l in lines)
+    delivered=sum(l['received'] for l in lines)
     invoice_states={r['status'] for r in c.execute('SELECT status FROM invoices WHERE po_id=?',(po_id,))}
     delivered_evidence=delivered>0 or po['status'] in ('delivered','gr_issued','uploaded','paid')
     has_note='Delivery Note' in types
@@ -51,14 +100,14 @@ def workflow(c, po_id):
       'Partial RCV':(has_note or has_rcv,'Stamped delivery note attached' if has_note else 'Awaiting receiving evidence'),
       'GR':('GR' in types,'GR attached' if 'GR' in types else 'Awaiting GR'),
       'RCV':('RCV' in types,'RCV attached' if 'RCV' in types else 'Awaiting RCV')}
-    if 0<delivered<ordered:
+    if delivered and remaining:
         progress['Delivery']=(False,f'Partially delivered · {delivered:,} / {ordered:,}')
         if 'GR' in types:progress['GR']=(False,'GR attached · balance outstanding')
     manual={r['stage_key']:bool(r['done']) for r in c.execute('SELECT stage_key,done FROM po_workflow_checks WHERE po_id=?',(po_id,))}
     steps=[{'key':stage['key'],'name':stage['label'],'done':progress.get(stage['key'],(manual.get(stage['key'],False),''))[0],
             'detail':progress.get(stage['key'],(False,'Completed manually' if manual.get(stage['key']) else 'Awaiting update'))[1],
             'manual':stage['key'] not in progress} for stage in stage_config(c,po['kind'])]
-    if 0<delivered<ordered:label='Partially delivered'
+    if delivered and remaining:label='Partially delivered'
     elif 'GR' in types and delivered and ordered and delivered>=ordered:label='Delivered · GR attached'
     elif 'GR' in types:label='GR attached'
     elif delivered_evidence:label='Partially delivered' if delivered and ordered and delivered<ordered else 'Delivered'
@@ -67,7 +116,7 @@ def workflow(c, po_id):
     elif booked:label='Booked'
     else:label=po['status'].replace('_',' ').title()
     return {'po_id':po_id,'po_number':po['number'],'region':po['region'],'kind':po['kind'],'status':label,
-      'ordered':ordered,'delivered':delivered,'booked':booked,'remaining':max(0,ordered-delivered),
+      'ordered':ordered,'delivered':delivered,'booked':booked,'remaining':remaining,'balances':lines,
       'steps':steps,'documents':docs,'has_gr':'GR' in types,'has_rcv':has_rcv,
       'has_delivery_note':has_note,'partial_receipt_evidence':po['kind']=='marketplace' and has_note,
       'next_document':('GR' if delivered_evidence and 'GR' not in types else None) if po['kind']!='marketplace' else None}
@@ -121,7 +170,11 @@ def set_custom_stage(po_id:int,key:str,value:StageCheck,request:Request):
 def po_workflow(po_id:int,request:Request):
     if request.state.user['role']=='warehouse' and not c_has_assignment(po_id,request.state.user['username']):
         raise HTTPException(403,'PO not assigned to you')
-    with db() as c:return workflow(c,po_id)
+    with db() as c:
+        result=workflow(c,po_id)
+        if request.state.user['is_admin']:
+            result['edits']=rows(c,'SELECT * FROM open_qty_history WHERE po_id=? ORDER BY id DESC',(po_id,))
+        return result
 
 
 def c_has_assignment(po_id,username):

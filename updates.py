@@ -42,12 +42,14 @@ def region_from_address(address):
 @app.get('/api/export/masterlist.xlsx')
 def export_masterlist():
     book=Workbook();tender=book.active;tender.title='Tender';market=book.create_sheet('Marketplace')
-    header=['PO Number','Item Code','Qty','Due Date','Delivery Address','Total Value','Creation Date']
+    header=['PO Number','Item Code','Qty','Due Date','Delivery Address','Total Value','Creation Date','Open Qty']
     for sheet in (tender,market):sheet.append(header)
     with db() as c:
-        records=rows(c,'SELECT p.number,p.kind,p.value,p.po_created_at,l.item_code,l.quantity-coalesce(l.cancelled_qty,0) quantity,l.due_date,l.address FROM pos p JOIN po_lines l ON l.po_id=p.id WHERE l.quantity>coalesce(l.cancelled_qty,0) ORDER BY p.number,l.line_no')
+        from followup import balances
+        left={l['id']:l['remaining'] for l in balances(c)[0]}
+        records=rows(c,'SELECT l.id,p.number,p.kind,p.value,p.po_created_at,l.item_code,l.quantity-coalesce(l.cancelled_qty,0) quantity,l.due_date,l.address FROM pos p JOIN po_lines l ON l.po_id=p.id WHERE l.quantity>coalesce(l.cancelled_qty,0) ORDER BY p.number,l.line_no')
     for r in records:
-        (market if r['kind']=='marketplace' else tender).append([r['number'],r['item_code'],r['quantity'],r['due_date'],r['address'],r['value'],r['po_created_at']])
+        (market if r['kind']=='marketplace' else tender).append([r['number'],r['item_code'],r['quantity'],r['due_date'],r['address'],r['value'],r['po_created_at'],left[r['id']]])
     out=io.BytesIO();book.save(out);out.seek(0)
     return StreamingResponse(out,media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',headers={'Content-Disposition':'attachment; filename="sial-po-masterlist.xlsx"'})
 
@@ -511,7 +513,7 @@ def transfer_invoice_number(invoice_id:int, v:Transfer, request:Request):
         if inv['po_id']==v.target_po_id: fail('Invoice already belongs to this PO')
         if not inv['number'].upper().startswith('M' if target['number'].startswith('300') else 'T'): fail('Invoice prefix does not match target PO')
         source_lines=rows(c,'SELECT il.id,il.quantity,l.item_code FROM invoice_lines il JOIN po_lines l ON l.id=il.po_line_id WHERE il.invoice_id=?',(invoice_id,))
-        target_lines=rows(c,'''SELECT l.id,l.po_id,l.item_code,l.quantity,l.due_date,
+        target_lines=rows(c,'''SELECT l.id,l.po_id,l.item_code,l.quantity,l.cancelled_qty,l.due_date,
           COALESCE((SELECT SUM(il.quantity) FROM invoice_lines il JOIN invoices i ON i.id=il.invoice_id
             WHERE il.po_line_id=l.id AND i.status IN ('delivered','gr_issued','uploaded','paid')),0) delivered_qty
           FROM po_lines l WHERE l.po_id=? ORDER BY l.id''',(v.target_po_id,))
@@ -694,9 +696,9 @@ def set_marketplace_stage(po_id:int,v:POStatus):
 
 @app.get('/api/reports/operations')
 def operations_report(region:str='',include_archived:bool=False):
-    active={p['id'] for p in dashboard_data()['pos'] if p['is_outstanding']}
+    active={p['id'] for p in dashboard_data()['pos'] if p['is_pending']}
     with db() as c:
-        sql='''SELECT p.id po_id,p.number,p.region,p.address,p.status,p.invoice_status,p.value,l.id,l.item_code,l.quantity,l.due_date,
+        sql='''SELECT p.id po_id,p.number,p.region,p.address,p.status,p.invoice_status,p.value,l.id,l.item_code,l.quantity,l.cancelled_qty,l.due_date,
           i.pcs_per_box,i.boxes_per_pallet,
           COALESCE((SELECT SUM(il.quantity) FROM invoice_lines il JOIN invoices v ON v.id=il.invoice_id WHERE il.po_line_id=l.id AND v.status IN ('delivered','gr_issued','uploaded','paid')),0) delivered_qty,
           COALESCE((SELECT SUM(il.quantity) FROM invoice_lines il JOIN invoices v ON v.id=il.invoice_id WHERE il.po_line_id=l.id AND v.status IN ('booked','dispatched')),0) booked_qty
@@ -1061,7 +1063,7 @@ def create_assignments(c,v,request):
         if po['archived']:fail(f"{po['number']} is archived")
         pending=c.execute("SELECT 1 FROM tasks WHERE po_id=? AND task_type='asn_booking' AND status IN ('open','in_progress','submitted','returned','booked','with_warehouse') LIMIT 1",(po_id,)).fetchone()
         if pending:fail(f"{po['number']} already has an active shipment assignment",409)
-        lines=rows(c,'''SELECT l.id,l.po_id,l.item_code,l.quantity,l.due_date,
+        lines=rows(c,'''SELECT l.id,l.po_id,l.item_code,l.quantity,l.cancelled_qty,l.due_date,
           COALESCE((SELECT SUM(il.quantity) FROM invoice_lines il JOIN invoices i ON i.id=il.invoice_id
           WHERE il.po_line_id=l.id AND i.status IN ('delivered','gr_issued','uploaded','paid')),0) delivered_qty
           FROM po_lines l WHERE l.po_id=?''',(po_id,))
@@ -1451,7 +1453,7 @@ def shortage_workbook(request:Request):
     user=request.state.user
     if not user['is_admin'] and not {'inventory_edit','invoice_edit'}.intersection(user['permissions'].split(',')):fail('Inventory access required',403)
     data=dashboard(request)
-    active={p['id'] for p in data['pos'] if p['is_outstanding']}
+    active={p['id'] for p in data['pos'] if p['is_pending']}
     stock={r['code']:max(0,r['free']) for r in data['stock']}
     demand=defaultdict(int)
     for line in data['lines']:

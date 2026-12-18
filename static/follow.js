@@ -270,27 +270,16 @@
             : s.state === k),
     );
   function board(d) {
-    return (
-      '<div class="fcards">' +
-      ['today', 'overdue', 'changed', 'risk']
-        .filter((k) => nav().some((x) => x[0] === (k === 'risk' ? 'incoming' : 'shipments')))
-        .map(
-          (k, i) =>
-            '<button onclick="follow.go(\'' +
-            (k === 'risk' ? 'incoming' : 'shipments') +
-            "','" +
-            k +
-            '\')"><i data-lucide="' +
-            ['calendar-days', 'alarm-clock', 'calendar-sync', 'boxes'][i] +
-            '"></i><strong>' +
-            (k === 'risk' ? d.risk.filter((x) => x.gap).length : subset(d, k).length) +
-            '</strong>' +
-            t(k) +
-            '<span>→</span></button>',
-        )
-        .join('') +
-      '</div>'
-    );
+    const labels=priorityLabels(),cards=[];
+    if(nav().some(x=>x[0]==='shipments')){
+      for(const [key,icon] of [['urgent','alarm-clock'],['today','calendar-days'],['reminders','calendar-range'],['partial','package-open']]){
+        cards.push([labels[key],priorityCount(key),icon,"showPriority('"+key+"',true)"]);
+      }
+      cards.push([bilingual('Overdue ASNs','إشعارات شحن متأخرة'),subset(d,'overdue').length,'truck',"follow.go('shipments','overdue')"]);
+      cards.push([t('changed'),subset(d,'changed').length,'calendar-sync',"follow.go('shipments','changed')"]);
+    }
+    if(nav().some(x=>x[0]==='incoming'))cards.push([t('risk'),d.risk.filter(x=>x.gap).length,'boxes',"follow.go('incoming','risk')"]);
+    return '<div class="fcards">'+cards.map(([label,count,icon,action])=>`<button onclick="${action}"><i data-lucide="${icon}"></i><strong>${count}</strong>${label}<span>→</span></button>`).join('')+'</div>';
   }
   function shipment(s) {
     const a = s.history[0] || {};

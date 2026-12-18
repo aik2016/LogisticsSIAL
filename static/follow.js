@@ -1,10 +1,10 @@
 'use strict';
 (() => {
-  EN.imports='Document Processing Center';
-  AR.imports='مركز معالجة المستندات';
+  EN.imports='Upload Center';
+  AR.imports='مركز الرفع';
   const labels = {
-    shipments: 'الشحنات وإشعارات الشحن|Shipments & ASNs',
-    incoming: 'الوارد والعجز|Incoming & shortages',
+    shipments: 'الشحنات|Shipments',
+    incoming: 'الوارد والعجز|Supply',
     heading: 'المتابعة اليومية|Daily follow-up',
     today: 'تسليم اليوم|Due today',
     overdue: 'متأخرة بلا إثبات|Overdue without proof',

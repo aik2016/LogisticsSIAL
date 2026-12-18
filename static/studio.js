@@ -1,5 +1,5 @@
 'use strict';
-Object.assign(EN,{studio:'Assignment Studio'});Object.assign(AR,{studio:'استوديو المهام'});NAV_ICONS.studio='clipboard-list';
+Object.assign(EN,{studio:'Assignments'});Object.assign(AR,{studio:'المهام'});NAV_ICONS.studio='clipboard-list';
 let studioRegion='',studioFrom='',studioTo='',studioItem='',studioExcluded=new Set(),studioQty={};
 const baseRender=render;render=function(){if(view==='studio')return assignmentStudio();return baseRender()};
 const baseShell=shell;shell=function(content,title,subtitle=''){

@@ -25,6 +25,8 @@ async function loadProblemSummary(){
   problemData=await api('problems');
 }
 const problemIndicators={
+ tickets:['Ticketed','التذاكر',p=>p.ticket&&p.status!=='resolved'],
+ followup:['Follow up','للمتابعة',p=>p.followup&&p.followup<=data.today&&p.status!=='resolved'],
   backlog:['Unresolved problems','مشكلات غير محلولة',p=>p.status!=='resolved'],
   critical:['Critical problems','مشكلات حرجة',p=>p.status!=='resolved'&&p.severity==='critical'],
   financial:['Financial discrepancies','فروقات مالية',p=>p.status!=='resolved'&&['payment','invoice'].includes(p.category)],
@@ -38,7 +40,7 @@ function problemSummary(){
 function showProblems(filter=''){
   problemFilter=filter;
   problemPage=0;
-  go('problems');
+  go('control');document.querySelector('#cases')?.scrollIntoView()
 }
 function problemForm(problem={}){
   const values=(key)=>`value="${esc(problem[key]??'')}"`;
@@ -63,12 +65,13 @@ function problemForm(problem={}){
 function problemList(){
   const query=problemQuery.trim().toLowerCase();
   const results=problemData.problems.filter(p=>(!problemFilter||(problemIndicators[problemFilter]?.[2](p)??p.category===problemFilter))
-    &&[p.po_number,p.item_codes,p.remarks,p.assignee].some(value=>value.toLowerCase().includes(query)));
+    &&[p.po_number,p.item_codes,p.remarks,p.assignee,p.ticket||"",p.gr||""].some(value=>value.toLowerCase().includes(query)));
   if(!problemDescending)results.reverse();
   return results.slice(problemPage*20,problemPage*20+20).map(p=>`<details class="card problem-record" ontoggle="if(this.open)loadProblemHistory(${p.id})">
     <summary><strong>${esc(p.po_number)}</strong> · ${problemLabel('category',p.category)} · ${problemLabel('status',p.status)}
     <span class="pill ${p.severity==='critical'?'danger':''}">${problemLabel('severity',p.severity)}</span></summary>
     <p>${esc(p.remarks)}</p><small>${esc(p.detected_at)} UTC</small>
+    ${caseActions(p)}
     ${problemForm(p)}
     <form class="actions" onsubmit="attachProblemFile(event,${p.id})"><input type="file" name="file" required><button class="secondary">${bilingual('Attach evidence','إرفاق مستند')}</button></form>
     <div id="problem-history-${p.id}"></div>
@@ -81,10 +84,10 @@ function refreshProblemList(reset=false){
   if(reset)problemPage=0;
   document.getElementById('problem-list').innerHTML=problemList();
 }
-function problemsView(){
+function casePanel(){
   const filters=[['',bilingual('All problems','كل المشكلات')],...Object.entries(problemIndicators).map(([key,[en,ar]])=>[key,bilingual(en,ar)]),
     ...Object.keys(problemVocabulary.category).map(key=>[key,problemLabel('category',key)])];
-  shell(problemSummary()+`<div class="card actions">
+  return problemSummary()+`<div class="card actions">
     <input type="search" value="${esc(problemQuery)}" aria-label="${tr('search')}" placeholder="${tr('search')}" oninput="problemQuery=this.value;refreshProblemList(true)">
     ${select('problem_filter',tr('status'),choices(filters,problemFilter),'onchange="problemFilter=this.value;refreshProblemList(true)"')}
     <button class="secondary" onclick="problemDescending=!problemDescending;refreshProblemList(true)">${bilingual('Reverse detection order','عكس ترتيب الاكتشاف')}</button>
@@ -93,7 +96,7 @@ function problemsView(){
     ${can('accounting_edit')?`<details class="card"><summary>${bilingual('Reconcile payment file','مطابقة ملف المدفوعات')}</summary>
       <p>${bilingual('Required columns: PO Number, Payment Reference, Amount Received (SAR).','الأعمدة المطلوبة: PO Number و Payment Reference و Amount Received (SAR).')}</p>
       <form class="actions" onsubmit="importPaymentEvidence(event)"><input type="file" name="file" accept=".xlsx" required><button class="primary">${bilingual('Reconcile','مطابقة')}</button></form></details>`:''}
-    <section id="problem-list">${problemList()}</section>`,tr('problems'));
+    <section id="problem-list">${problemList()}</section>`;
 }
 async function saveProblem(event,id){
   event.preventDefault();

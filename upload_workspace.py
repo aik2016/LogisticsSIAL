@@ -39,6 +39,17 @@ def get_review(c,review_id,user):
     return row
 
 
+def closed_lines(c,gr):
+    from po_workflow import open_lines
+    po=c.execute('SELECT id FROM pos WHERE number=?',(gr['po'],)).fetchone()
+    if not po or not gr['items']:return False
+    lines=open_lines(c,po[0])
+    for item in gr['items']:
+        matches=[l for l in lines if l['item_code'].upper()==item['sku'] and l['line_no'].strip().lstrip('0')==item['line']]
+        if len(matches)!=1 or matches[0]['remaining'] or matches[0]['reserved']:return False
+    return True
+
+
 def gr_preview(c,row):
     gr=goods_receipt.parse(row['extracted'])
     if gr:
@@ -46,7 +57,8 @@ def gr_preview(c,row):
             matches=goods_receipt.batch_candidates(c,item['sku'],item['batch'])
             if len(matches)==1 and goods_receipt.day(matches[0]['expiry_date'])==item['expiry']:
                 item['inventory_batch']=matches[0]['batch_no']
-        gr['attached_only']=bool(row['state']=='completed' and row['kind']=='GR' and
+        gr['closed']=closed_lines(c,gr)
+        gr['attached_only']=bool(not c.execute('SELECT 1 FROM gr_files WHERE number=?',(gr['number'],)).fetchone() and row['state']=='completed' and row['kind']=='GR' and
             c.execute("""SELECT 1 FROM po_documents WHERE sha256=? AND document_type='GR'
                 AND deleted_at IS NULL AND id NOT IN (SELECT document FROM receipt_gr)""",(row['sha256'],)).fetchone()
             and not c.execute('SELECT 1 FROM gr_postings WHERE number=?',(gr['number'],)).fetchone())
@@ -80,15 +92,15 @@ def upload_delivery(c,row):
 
 
 @app.get('/api/uploads')
-def list_uploads(request:Request):
+def list_uploads(request:Request,pending:bool=False):
     access(request)
     with db() as c:
         return [{k:r[k] for k in ('id','filename','kind','po_id','state','result','created_at')}|upload_delivery(c,r) for r in c.execute('''SELECT id,filename,kind,po_id,state,result,created_at,extracted,delivery_reply FROM upload_reviews
-          WHERE deleted_at IS NULL AND (actor_id=? OR ?) ORDER BY id DESC LIMIT 100''',(request.state.user['id'],request.state.user['is_admin']))]
+          WHERE deleted_at IS NULL AND (actor_id=? OR ?) AND (NOT ? OR state!='completed') ORDER BY id DESC LIMIT ?''',(request.state.user['id'],request.state.user['is_admin'],pending,-1 if pending else 100))]
 
 
 @app.post('/api/uploads/preview')
-async def preview_upload(request:Request,file:UploadFile=File(...), route:bool=False):
+async def preview_upload(request:Request,file:UploadFile=File(...), route:bool=False, dedup:bool=False):
     access(request)
     content=await read_upload(file)
     filename=Path(file.filename or 'document').name[:180]
@@ -112,7 +124,8 @@ async def preview_upload(request:Request,file:UploadFile=File(...), route:bool=F
         kind='payment' if 'payment document' in low else 'inventory' if any(x in low for x in ('زاريس','batch','expiry','مخزون')) else 'due_region' if any(x in low for x in ('invoiced up','riyadh','الرياض')) else 'masterlist'
     else:
         from starlette.concurrency import run_in_threadpool
-        text=await run_in_threadpool(extract_text,content)
+        from operations import email_text
+        text=email_text(content) if filename.lower().endswith('.eml') else await run_in_threadpool(extract_text,content)
         kind=identify_document(text) or ''
         if 'ASN Number' in text and ('Tax Invoice' in text or 'Invoice Number : T-INV' in text):kind='Full invoice'
         elif kind in ('','ASN') and re.search(r'\bASN\s+(?:ID\b|Delivery Summary\b)',text,re.I):kind='ASN'
@@ -120,6 +133,9 @@ async def preview_upload(request:Request,file:UploadFile=File(...), route:bool=F
         elif filename.lower().startswith('nupco po') and kind in ('','PO'):kind='PO'
         if re.search(r"following\s+changes\s+are\s+done\s+in\s+PO",text,re.I):
             kind="PO"
+        if re.search(r'payment\s+advice',text,re.I):kind='payment'
+        elif re.search(r'ticket\s*(id|details)|sada.nupco.com/tickets',text,re.I):kind='SADA'
+        elif goods_receipt.parse(text) or filename.upper().startswith('GR_ACK'):kind='GR'
         if route and content.startswith(b"%PDF-") and kind=="ASN":
             from followup import stage_asns, documents
             account=request.state.user
@@ -127,6 +143,15 @@ async def preview_upload(request:Request,file:UploadFile=File(...), route:bool=F
                 return {"shipment":stage_asns(documents(text),content,filename,request)}
     matches=set(re.findall(r'\b(?:300\d{7}|4[36]00\d{6})\b',text))
     with db() as c:
+        duplicate=c.execute("SELECT po_id FROM upload_reviews WHERE sha256=? AND state='completed' AND deleted_at IS NULL LIMIT 1",(digest,)).fetchone()
+        if (route or dedup) and not duplicate:
+            duplicate=c.execute('SELECT po_id FROM po_documents WHERE sha256=? AND deleted_at IS NULL LIMIT 1',(digest,)).fetchone()
+            gr=goods_receipt.parse(text) if kind=='GR' else None
+            if gr and not duplicate:
+                duplicate=c.execute('''SELECT po_id FROM po_documents WHERE id IN (
+                    SELECT document FROM gr_files WHERE number=? UNION SELECT document FROM gr_postings WHERE number=?)''',
+                    (gr['number'],gr['number'])).fetchone()
+        if (route or dedup) and duplicate:return {'duplicate':True,'po_id':duplicate[0]}
         po_ids={r['id'] for number in matches for r in c.execute('SELECT id FROM pos WHERE number=?',(number,))}
         if not matches:
             refs=set(re.findall(r'\b(?:N\d{2,}|[MT]\d{3,})\b',text,re.I))
@@ -199,6 +224,7 @@ def source(review_id:int,request:Request):
 
 
 class Approval(BaseModel):
+    evidence_only:bool=False
     reconcile_attached:bool=False
     kind:str
     po_id:int
@@ -227,7 +253,11 @@ def submit(review_id:int,value:Approval,request:Request):
             if comparison['po'] and comparison['po']!=po['number']:raise HTTPException(409,'Full invoice PO number does not match selected PO')
         existing=c.execute('SELECT id,po_id,document_type FROM po_documents WHERE sha256=? AND deleted_at IS NULL',(r['sha256'],)).fetchone()
         gr=goods_receipt.parse(r['extracted']) if value.kind=='GR' else None
+        if value.evidence_only and (not gr or gr['po']!=po['number'] or not closed_lines(c,gr)):
+            raise HTTPException(409,'Check the PO and open quantities')
         if gr:
+            if c.execute('SELECT 1 FROM gr_files WHERE number=? UNION SELECT 1 FROM gr_postings WHERE number=?',(gr['number'],gr['number'])).fetchone():
+                raise HTTPException(409,'GR already saved')
             permitted(request.state.user,'invoice_edit')
             if value.text!=r['extracted']:
                 # Browser textareas normalize line endings and omit some control characters.
@@ -237,7 +267,7 @@ def submit(review_id:int,value:Approval,request:Request):
             if existing['po_id']!=value.po_id:raise HTTPException(409,'This document is already attached to another PO')
             result='Already attached; no duplicate changes applied'
             if gr and existing['document_type']=='GR' and not c.execute('SELECT 1 FROM receipt_gr WHERE document=?',(existing['id'],)).fetchone():
-                result=goods_receipt.reconcile(c,gr,po,existing['id'],request.state.user['username'])
+                result='GR saved as evidence' if value.evidence_only else goods_receipt.reconcile(c,gr,po,existing['id'],request.state.user['username'])
                 record(c,request.state.user,'GR reconciled',result,value.po_id)
             elif value.kind=='Full invoice' and r['result'] not in ('', 'Document attached') and not r['result'].startswith(('Booked ','Review','Comparison matched')):
                 result=r['result']
@@ -255,7 +285,7 @@ def submit(review_id:int,value:Approval,request:Request):
                 doc_id=c.execute('INSERT INTO po_documents(po_id,filename,stored_name,sha256,document_type) VALUES(?,?,?,?,?)',(value.po_id,r['filename'],stored,r['sha256'],value.kind)).lastrowid
                 result='Document attached'
                 if gr:
-                    result=goods_receipt.reconcile(c,gr,po,doc_id,request.state.user['username'])
+                    result='GR saved as evidence' if value.evidence_only else goods_receipt.reconcile(c,gr,po,doc_id,request.state.user['username'])
                 elif value.kind=='GR':
                     result='Document attached · GR quantities unverified'
                 if value.kind in ('ASN','Odoo Invoice'):
@@ -265,6 +295,8 @@ def submit(review_id:int,value:Approval,request:Request):
             except Exception:
                 path.unlink(missing_ok=True)
                 raise
+        if gr:
+            c.execute('INSERT INTO gr_files VALUES(?,?,?)',(gr['number'],existing['id'] if existing else doc_id,value.evidence_only))
         state = 'needs_review' if result.startswith(('Review','Awaiting')) else 'completed'
         c.execute("UPDATE upload_reviews SET state=?,kind=?,po_id=?,result=? WHERE id=?",(state,value.kind,value.po_id,result,review_id))
         # Original extraction remains immutable; corrections are retained in the audit.
@@ -313,7 +345,9 @@ def delete_upload(review_id:int,request:Request):
         linked=c.execute('SELECT id,document_type,evidence FROM po_documents WHERE sha256=? AND deleted_at IS NULL',(review['sha256'],)).fetchall()
         if linked and not request.state.user['is_admin']:
             raise HTTPException(403,'An admin must remove a file already attached to a PO')
-        if any(c.execute('SELECT 1 FROM receipt_gr WHERE document=?',(d['id'],)).fetchone() for d in linked):
+        if c.execute('SELECT 1 FROM tickets WHERE review=? UNION SELECT 1 FROM advice_sources WHERE review=?',(review_id,review_id)).fetchone():
+            raise HTTPException(409,'Linked evidence')
+        if any(c.execute('SELECT 1 FROM receipt_gr WHERE document=? UNION SELECT 1 FROM gr_files WHERE document=?',(d['id'],d['id'])).fetchone() for d in linked):
             raise HTTPException(409,'This GR is linked to a recorded receipt')
         if any(d['document_type'] in ('ASN','Odoo Invoice') and d['evidence'] and 'Booked' in d['evidence'] for d in linked):
             raise HTTPException(409,'This file created a booking. Correct or return the booking before removing its evidence.')

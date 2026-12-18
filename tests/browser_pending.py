@@ -42,7 +42,7 @@ with tempfile.TemporaryDirectory() as folder:
             page.fill('[name=username]','demo')
             page.fill('[name=password]','example-password')
             page.press('[name=password]','Enter')
-            page.wait_for_selector('[data-nav=shipments]')
+            page.wait_for_selector('[data-nav=imports]')
             page.set_default_timeout(4000)
             page.wait_for_selector('#today-board .fcards button')
             assert page.locator('html').get_attribute('dir')=='rtl'

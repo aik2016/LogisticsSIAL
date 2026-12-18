@@ -57,7 +57,10 @@ def audit(connection, request, problem_id, action, snapshot):
 
 
 def problem_rows(connection):
-    return rows(connection,'''SELECT e.*,p.number po_number FROM po_problems e
+    return rows(connection,'''SELECT e.*,p.number po_number,t.ticket,t.followup,t.submitted,t.gr,
+      EXISTS(SELECT 1 FROM gr_files f JOIN po_documents d ON d.id=f.document
+         WHERE f.number=t.gr AND d.po_id=e.po_id AND d.deleted_at IS NULL) received_gr
+      FROM po_problems e LEFT JOIN tickets t ON t.rowid=(SELECT max(rowid) FROM tickets WHERE problem=e.id)
       JOIN pos p ON p.id=e.po_id ORDER BY e.id DESC''')
 
 

@@ -138,6 +138,7 @@ async def amendment_apply(request:Request,file:UploadFile=File(...),fingerprint:
             stored=secrets.token_hex(16)+'.pdf';(DOCS/stored).write_bytes(content)
             doc_id=c.execute('INSERT INTO po_documents(po_id,filename,stored_name,sha256,document_type) VALUES(?,?,?,?,?)',
                              (po_id,Path(file.filename or 'Amended PO.pdf').name[:120],stored,digest,'PO')).lastrowid
+        c.execute("UPDATE upload_reviews SET state='completed',kind='PO',po_id=?,result='PO saved' WHERE sha256=? AND deleted_at IS NULL",(po_id,digest))
         revision=c.execute('''INSERT INTO po_revisions(po_id,previous_snapshot,new_snapshot,previous_document_ids,new_document_id,changed_by)
             VALUES(?,?,?,?,?,?)''',(po_id,json.dumps(prior,ensure_ascii=False),json.dumps(current,ensure_ascii=False),
                                     json.dumps(previous_docs),doc_id,request.state.user['id'])).lastrowid

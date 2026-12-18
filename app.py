@@ -285,7 +285,7 @@ class Task(BaseModel):
     details: str = ''
 
 
-RELEASE='20261217-live.1'
+RELEASE='20261217-ops.2'
 
 @app.get('/release')
 def release():
@@ -710,3 +710,4 @@ import assignment_studio
 import po_amendments
 import po_workflow
 import followup
+import operations

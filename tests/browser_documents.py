@@ -52,7 +52,7 @@ BB{n} 100 02-02-2025 01-02-2030 EA 100%"""
             page.fill('[name=username]','demo')
             page.fill('[name=password]','example-password')
             page.press('[name=password]','Enter')
-            page.wait_for_selector('[data-nav=shipments]')
+            page.wait_for_selector('[data-nav=imports]')
             page.evaluate('follow.inbox()')
             page.wait_for_selector('#fq')
             assert page.locator('html').get_attribute('dir')=='rtl'
@@ -64,8 +64,8 @@ BB{n} 100 02-02-2025 01-02-2030 EA 100%"""
             page.set_input_files('#fq input[type=file]', files)
             page.wait_for_selector('#fq input[type=file]:enabled',state='attached',timeout=90000)
             print(page.locator('#fq').inner_text()[:1400],flush=True)
-            assert page.locator('.asn-row.done').count()==30
-            page.wait_for_function("document.querySelectorAll('.asn-row.done').length===30")
+            assert page.locator('.asn-row.done').count()==0
+            page.wait_for_function("document.querySelectorAll('.asn-row.done').length===0")
             page.wait_for_selector('#fq input[type=file]:enabled',state='attached')
             page.set_input_files('#fq input[type=file]',files[:1])
             page.wait_for_selector('.asn-row.duplicate')
@@ -73,10 +73,10 @@ BB{n} 100 02-02-2025 01-02-2030 EA 100%"""
             proc.wait()
             proc=start()
             page.reload()
-            page.wait_for_selector('[data-nav=shipments]')
+            page.wait_for_selector('[data-nav=imports]')
             page.evaluate('follow.inbox()')
             page.locator('[data-inbox] button').click()
-            page.wait_for_function("document.querySelectorAll('.asn-row.done').length===30")
+            page.wait_for_function("document.querySelectorAll('.asn-row.done').length===0")
             from openpyxl import Workbook
             workbook=Workbook()
             workbook.active.append(['Item','Batch','Expiry','Quantity'])

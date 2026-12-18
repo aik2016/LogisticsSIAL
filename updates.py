@@ -445,6 +445,7 @@ async def bulk_approve(request: Request, files: list[UploadFile] = File(...), fi
                 c.execute("UPDATE pos SET customer=CASE WHEN customer='' THEN ? ELSE customer END,customer_po=CASE WHEN kind='marketplace' AND customer_po='' THEN ? ELSE customer_po END,value=CASE WHEN value IS NULL OR value=0 THEN ? ELSE value END,added_from_pdf=1,po_created_at=CASE WHEN po_created_at='' THEN ? ELSE po_created_at END,address_ar=CASE WHEN address_ar='' THEN ? ELSE address_ar END,region=CASE WHEN region='' THEN ? ELSE region END,invoice_status=CASE WHEN invoice_status='rcv_needed' THEN '' ELSE invoice_status END WHERE id=?",
                           (profile['customer'],profile['customer_po'],profile['value'] or 0,profile.get('created_at') or '',profile.get('address_ar') or '',region_from_address(profile['items'][0].get('address','')),po_id))
                 for filename,content,_ in files_for_po:
+                    c.execute("UPDATE upload_reviews SET state='completed',kind='PO',po_id=?,result='PO saved' WHERE sha256=? AND deleted_at IS NULL",(po_id,hashlib.sha256(content).hexdigest()))
                     name = stored_file(c,po_id,filename,content)
                     if name:written.append(name)
                 c.execute('INSERT INTO audit(user_id,action,target) VALUES(?,?,?)', (request.state.user['id'],'approve_po_pdfs',number))

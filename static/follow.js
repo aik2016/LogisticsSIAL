@@ -645,7 +645,7 @@
       say('Upload documents','رفع المستندات')+'</h3>'+
       say('PDF, images, Excel or email (.eml)','اسحب ملفات PDF أو الصور أو Excel هنا. حدد النوع أو دع سيال تتعرّف على كل ملف.')+
       '</div><label>'+say('Choose files','اختيار الملفات')+
-      '<input type="file" multiple accept=".pdf,.jpg,.jpeg,.png,.xlsx,.eml" onchange="follow.read(this)" '+(busy?'disabled':'')+'></label></div>'+
+      '<input type="file" multiple accept="'+(chosen==='payment'?'.xlsx':'.pdf,.jpg,.jpeg,.png,.xlsx,.eml')+'"  onchange="follow.read(this)" '+(busy?'disabled':'')+'></label></div>'+
       '<div class="dc-choice"><label>'+say('Document type','نوع المستند')+picker(chosen)+'</label><span>'+
       (automatic?say('Verified ASNs book automatically. Other files require review.','تُحجز إشعارات الشحن المعتمدة تلقائيًا. تُراجع بقية الملفات.'):say('Review each file and change its type before applying.','راجع كل ملف وعدّل نوعه قبل الاعتماد.'))+'</span></div>'+
       (can('invoice_edit')?controls():esc(progress))+
@@ -692,14 +692,14 @@
       'Odoo Invoice':say('Odoo invoice','فاتورة أودو'),
       'Rejection Form':say('Rejection form','نموذج رفض'),
       inventory:say('Inventory report','تقرير المخزون'),due_region:say('Due and Region','الاستحقاق والمنطقة'),
-      masterlist:say('PO masterlist','سجل أوامر الشراء'),payment:say('Payments','المدفوعات'),
+      masterlist:say('PO masterlist','سجل أوامر الشراء'),payment:say('Payments · Excel','المدفوعات · إكسل'),
       sial_formatted:say('SIAL report','تقرير سيال'),Other:say('Other document','مستند آخر')
     };
   }
   function picker(value,index,book){
     return '<select aria-label="'+say('Document type','نوع المستند')+'" '+(busy?'disabled ':'')+
       (index===undefined?'id="dc-kind" onchange="follow.choose(this.value)"':'onchange="follow.changeType('+index+',this.value)"')+'>'+
-      Object.entries(types()).filter(([k])=>index===undefined||!k||k==='payment'||books.includes(k)===book)
+      Object.entries(types()).filter(([k])=>index===undefined||!k||books.includes(k)===book)
       .map(([k,v])=>'<option value="'+k+'" '+(k===value?'selected':'')+'>'+v+'</option>').join('')+'</select>';
   }
   function fileCard(s,i){
@@ -735,6 +735,7 @@
   }
   async function classify(file,kind){
     const fd=new FormData();fd.append('file',file);
+    if(kind==='payment'&&!/\.xlsx$/i.test(file.name))throw Error(say('Choose an Excel file (.xlsx)','اختر ملف إكسل'));
     const pdf=/\.pdf$/i.test(file.name);
     const response=kind==='ASN'&&pdf&&can('invoice_edit')
       ?{shipment:await api('follow/read','POST',fd)}
@@ -747,7 +748,7 @@
       return records;
     }
     const type=kind||(response.kind==='PO'&&user.is_admin&&/following\s+changes\s+are\s+done\s+in\s+po/i.test(response.text)?'revision':response.kind);
-    return [{doc:response,type:Object.hasOwn(types(),type)&&(type==='payment'||books.includes(type)===response.workbook)?type:''}];
+    return [{doc:response,type:Object.hasOwn(types(),type)&&(books.includes(type)===response.workbook)?type:''}];
   }
   async function changeType(i,kind){
     if(busy)return;
@@ -1019,7 +1020,7 @@
     history:historyPage,
     activeIds:()=>queue.map(x=>x.doc?.id),
     currentFilter:()=>filter,restoreFilter:x=>filter=x,
-    choose(value){chosen=value},
+    choose(value){chosen=value;const f=document.querySelector('#fq input[type=file]');if(f)f.accept=value==='payment'?'.xlsx':'.pdf,.jpg,.jpeg,.png,.xlsx,.eml'},
     changeType,openDoc,
     completeUpload(id){
       for(let i=queue.length-1;i>=0;i--){

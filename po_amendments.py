@@ -71,6 +71,7 @@ def proposal(c, content):
     region=region_from_address(address) or prior['po']['region']
     updated={'po':{'number':result['po_number'],'value':result['value'] if result['value'] is not None else prior['po']['value'],
                    'address':address,'region':region,'customer':result['customer'] or prior['po']['customer']},'lines':lines}
+    updated['prices']={k:result.get(k,[] if k!='contract' else '') for k in ('contract','items','amendment_changes')}
     changes=compare(prior,updated)
     return prior,updated,changes,result['amendment_changes']
 
@@ -139,6 +140,8 @@ async def amendment_apply(request:Request,file:UploadFile=File(...),fingerprint:
             doc_id=c.execute('INSERT INTO po_documents(po_id,filename,stored_name,sha256,document_type) VALUES(?,?,?,?,?)',
                              (po_id,Path(file.filename or 'Amended PO.pdf').name[:120],stored,digest,'PO')).lastrowid
         c.execute("UPDATE upload_reviews SET state='completed',kind='PO',po_id=?,result='PO saved' WHERE sha256=? AND deleted_at IS NULL",(po_id,digest))
+        from pricing import apply_prices
+        apply_prices(c,po_id,current['prices'],'PDF '+str(doc_id),True)
         revision=c.execute('''INSERT INTO po_revisions(po_id,previous_snapshot,new_snapshot,previous_document_ids,new_document_id,changed_by)
             VALUES(?,?,?,?,?,?)''',(po_id,json.dumps(prior,ensure_ascii=False),json.dumps(current,ensure_ascii=False),
                                     json.dumps(previous_docs),doc_id,request.state.user['id'])).lastrowid

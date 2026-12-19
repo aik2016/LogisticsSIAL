@@ -26,3 +26,8 @@
 .dc-stats button{text-align:start;background:#2875dc0a;color:inherit}
 @media(max-width:760px){.studio-split{grid-template-columns:100%}.multi>div{position:static;width:100%}}
 @media print{body:has(#studioResult) *:not(:has(#studioResult),#studioResult,#studioResult *){display:none!important}#studioResult button:not(td button){display:none!important}body:has(#studioResult) *:has(#studioResult),#studioResult .op-scroll{display:block!important;overflow:visible!important;margin:0!important;padding:0!important;width:100%!important}#studioResult td{font-size:9pt;white-space:normal;padding:3px}}
+.advice-grid{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+.advice-grid td,.advice-grid th{padding:9px 12px;border-bottom:1px solid #d5e3f2;text-align:start}
+.advice-grid th{position:sticky;top:0;background:#163963;color:white}
+.advice-grid input{min-width:105px}
+#special-body .op-scroll{max-height:52vh}

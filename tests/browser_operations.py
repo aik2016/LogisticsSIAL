@@ -53,8 +53,8 @@ with tempfile.TemporaryDirectory() as folder:
             page.wait_for_selector('#follow-main')
             page.go_back()
             page.wait_for_selector('#fq')
-            mail=b'Content-Type: text/plain\n\nPayment Advice\n2026 2002498461 5101832596 5107439538 10.09.2026 10.07.2026 N006 81.25 SAR 4600175724 N006'
-            page.set_input_files('#fq input[type=file]',dict(name='sample.eml',mimeType='message/rfc822',buffer=mail))
+            from payment_fixture import sample
+            page.set_input_files('#fq input[type=file]',dict(name='Nupco Payment File.xlsx',mimeType='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer=sample))
             page.locator('.doc-entry-row button').first.click()
             page.fill('#special-body input','100')
             page.click('#special-body button')

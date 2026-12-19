@@ -40,8 +40,12 @@ with tempfile.TemporaryDirectory() as temp:
     text="""Payment Advice
 2026 2002498461 5101832596 5107439538 10.09.2026 10.07.2026 N006 81.25 SAR 4600123456 N006
 2026 2002498461 5101832597 5107439539 10.09.2026 10.07.2026 000327 3207.37 SAR 4600123456 000327"""
-    mail='Content-Type: text/plain\n\n'+text
-    advice=client.post('/api/uploads/preview?route=true',files={'file':('sample.eml',mail.encode())}).json()
+    from payment_fixture import workbook
+    def excel(lines):
+        blob=workbook([x.split() for x in lines])
+        return client.post('/api/uploads/preview?route=true',files={'file':('Nupco Payment File.xlsx',blob)}).json()
+    raw=text.splitlines()[1:]
+    advice=excel(raw)
     assert advice['kind']=='payment',advice
     path='payment-advice/review/3'
     preview=client.get('/api/'+path).json()
@@ -56,16 +60,35 @@ with tempfile.TemporaryDirectory() as temp:
     book=load_workbook(io.BytesIO(client.get('/api/payment-advice/reports/collections.xlsx').content))
     assert book['Invoices']['G2'].value==18.75 and book['Payments'].max_row==3
     print('Operations checks passed')
-    source=text.replace('2002498461','2002498462').replace('510743953','510743954')
-    raw=source.splitlines()[1:]
-    rid=upload(raw[0]+'\n'+raw[1].replace('SAR','S4R'))['id']
-    check=f'payment-advice/rows/{rid}'
-    path=f'payment-advice/review/{rid}'
-    first=post(check,{})
-    assert first['rows'][1]['error']
-    assert post(path,[dict(index=0,row=first['rows'][0],due='100')])['remaining']==1
-    second=post(check,{})
-    fixed=post(check,dict(prior=second['lines'],lines=raw[1:]))
-    assert post(path,[dict(index=0,row=fixed['rows'][0],due='3207.37')])['remaining']==0
-    assert len(client.get('/api/payment-advice/ledger/list').json())==4
-    print('Partial review passed')
+    more=raw[0].replace('2002498461','2002498462').replace('5107439538','5107439540')
+    x=excel(raw+[raw[0].replace('81.25','99.99'),more,more,more.replace('4600123456','4600999999').replace('2002498462','2002498463')])
+    route='payment-advice/review/'+str(x['id'])
+    data=client.get('/api/'+route).json()
+    assert [x['state'] for x in data]==['conflict','duplicate','conflict','accumulate','duplicate','unknown'],data
+    assert post(route,[dict(row=data[3],due='')])['posted']==1
+    assert not any(x.get('pid') for x in client.get('/api/'+route).json())
+    with app.db() as c:assert c.execute('select paid_amount from pos').fetchone()[0]==3369.87
+    import pricing
+    assert pricing.unit_price('Unit Price: 0.8084 SAR')=='0.8084'
+    assert pricing.money('0.8084',39500)=='31931.80'
+    with app.db() as c:
+        profile=dict(contract='540000',items=[dict(line_no='00010',item_code='RIM-75',unit_price='0.8084')])
+        assert pricing.apply_prices(c,1,profile,'original')==1
+        profile['items'][0]['unit_price']='0.9095'
+        assert pricing.apply_prices(c,1,profile,'recover')==0
+        assert pricing.apply_prices(c,1,profile,'revision',True)==1
+    v=client.get('/api/reports/prices/1').json()
+    assert len(v['history'])==2 and v['lines'][0]['ordered']=='181.90',v
+    print('History and prices passed')
+    from pdf_extract import extract
+    from types import SimpleNamespace
+    pdf=b'PO 4600123456\nContract Number 5401234567\nItem Number 00010\nCatalog Number\nRIM-75\nUnit Price 0.8084 SAR\nQty: 200 Date: 01/01/2027'
+    with patch('pdf_extract.subprocess.run',return_value=SimpleNamespace(returncode=0,stdout=pdf)):
+        profile=extract(b'%PDF-example')
+    assert profile['items'][0]['unit_price']=='0.8084' and profile['contract']=='5401234567'
+    assert profile['items'][0]['line_no']=='0010'
+    with app.db() as c:
+        c.execute("UPDATE pos SET paid_amount=4500,invoice_status='paid' WHERE id=1")
+    legacy=excel([more.replace('2002498462','2002498468')])
+    assert client.get('/api/payment-advice/review/'+str(legacy['id'])).json()[0]['state']=='legacy'
+    print('Legacy balance protection passed')

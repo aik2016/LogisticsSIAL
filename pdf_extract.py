@@ -87,6 +87,8 @@ def extract(content):
             if 'Warehouse' in line:
                 customer=next((x.strip() for x in header[n+1:n+5] if re.search(r'\b(MOH|MOD|MNGHA|NGH|MOE)\b',x)), '')
                 break
+    from pricing import unit_price
+    contract=re.search(r'Contract Number[ \t:]+(\d{5,})',first_page,re.I)
     items=[]
     for page_no,page in enumerate(text.split('\f'),1):
         if 'Catalog Number' not in page:continue
@@ -100,8 +102,8 @@ def extract(content):
         item_number=''
         for n,line in enumerate(lines):
             if 'Item Number' in line:
-                number_match=re.search(r'\b(\d{1,4})\b',line.split('Item Number',1)[-1])
-                if number_match:item_number=number_match.group(1).zfill(4)
+                number_match=re.search(r'\b(0?\d{1,4})\b',line.split('Item Number',1)[-1])
+                if number_match:item_number=str(int(number_match.group(1))).zfill(4)
                 break
         schedule=[]
         for q,d in SCHEDULE.findall(page):
@@ -111,14 +113,14 @@ def extract(content):
             plain_date=re.search(r'\b\d{2}/\d{2}/\d{4}\b',delivery_line)
             if plain_date:schedule.append({'quantity':int(float(qty_raw.replace(',',''))),'due_date':plain_date.group(0)})
         if code:
-            items.append({'page':page_no,'line_no':item_number,'item_code':code,'quantity':int(float(qty_raw.replace(',',''))) if qty_raw else None,
+            items.append({'unit_price':unit_price(page),'page':page_no,'line_no':item_number,'item_code':code,'quantity':int(float(qty_raw.replace(',',''))) if qty_raw else None,
                           'schedules':schedule,'address':address})
     arabic_address=''
     for line in text.splitlines():
         if line.strip().startswith('Plant:'):
             match=re.search(r'[\u0600-\u06ff].*',line)
             if match:arabic_address=match.group(0).strip();break
-    return {'po_number':po_match.group(0) if po_match else None,'customer_po':customer_po if po_match and po_match.group(0).startswith('300') else '', 'customer':customer,'value':value,'created_at':created_at,'address_ar':arabic_address,'items':items,'amendment_changes':amendment_changes(first_page),
+    return {'contract':contract[1] if contract else '','po_number':po_match.group(0) if po_match else None,'customer_po':customer_po if po_match and po_match.group(0).startswith('300') else '', 'customer':customer,'value':value,'created_at':created_at,'address_ar':arabic_address,'items':items,'amendment_changes':amendment_changes(first_page),
             'warnings':(["PO number not found"] if not po_match else [])+(["No item lines found"] if not items else [])+
                        [f"Item on page {i['page']}: due date not found" for i in items if not i['schedules']]+
                        [f"Item on page {i['page']}: schedule total differs from required quantity" for i in items if i['quantity'] is not None and i['schedules'] and sum(x['quantity'] for x in i['schedules'])!=i['quantity']]}

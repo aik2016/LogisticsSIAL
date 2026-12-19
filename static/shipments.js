@@ -61,8 +61,7 @@ function shipmentTracking(){
 let lastAdviceBatch=0;
 function paymentIntake(){
   if(!can('accounting_edit'))return '';
-  return `<section class="actions"><input type="file" id="payment-file" hidden accept=".png,.jpg,.jpeg,.xlsx" onchange="uploadIntake(this,'payment-advice')"><button class="secondary" onclick="document.getElementById('payment-file').click()">Payment</button>
-    ${lastAdviceBatch?`<a class="button secondary" href="/api/payment-advice/${lastAdviceBatch}">Download payment report</a>`:''}</section>`;
+  return `<section class="actions"><button class="secondary" onclick="follow.choose('payment');go('imports')">${bilingual('Payments · Excel','المدفوعات · إكسل')}</button></section>`;
 }
 function documentIntake(){
   const types=['GR','MRR','RCV','ASN','Invoice','PO','Rejection Form','Delivery Note','Other'];

@@ -37,7 +37,8 @@ def parse(text):
             desc = re.split(r'\s+EA\s+', row[4])[0]
             following = table[row.end():rows[index+1].start() if index+1<len(rows) else None]
             sku = one(r'\b([A-Z][A-Z0-9]*-\d+[A-Z]*)\b', desc+' '+following)
-            items.append(dict(line=str(int(row[2])), sku=sku.upper(), batch=batch,
+            amount=re.search(r'\sEA\s+[\d,.]+\s+([\d,.]+)\s+',row[4])
+            items.append(dict(amount=amount[1].replace(',','') if amount else None,line=str(int(row[2])), sku=sku.upper(), batch=batch,
                               expiry=expiry, quantity=int(qty.replace(',',''))))
         if not items or len(items) != len(re.findall(r'\bEA\b', table)) or re.search(r'Page\s+\d+\s+of\s+(?!1\b)\d+',header):
             return None
@@ -149,5 +150,9 @@ def reconcile(c, gr, po, document, actor):
             c.execute("UPDATE pos SET status='delivered' WHERE id=? AND status='gr_issued'",(pid,))
     c.execute('INSERT INTO receipt_gr VALUES(?,?)',(iid,document))
     c.execute('INSERT INTO gr_postings VALUES(?,?,?,?,?)',(gr['number'],document,iid,ref,gr['posting']))
+    from decimal import Decimal
+    if all(i.get('amount') for i in gr['items']):
+        amount=sum(Decimal(i['amount']) for i in gr['items'])
+        c.execute('INSERT INTO gr_amounts VALUES(?,?)',(iid,round(amount*100)))
     total=sum(i['quantity'] for i in gr['items'])
     return f"GR {gr['number']} · {ref} · {total:,} pcs confirmed"

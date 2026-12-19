@@ -70,7 +70,10 @@ def price(request:Request,v:dict):
     price=float(v['price'])
     if not 0<=price<1e9:raise HTTPException(422,'Invalid price')
     with db() as c:
-        c.execute('INSERT OR REPLACE INTO delivery_price SELECT id,item_code,? FROM po_lines WHERE id=?',(price,v['line']))
+        from pricing import save
+        line=c.execute('SELECT * FROM po_lines WHERE id=?',(v['line'],)).fetchone()
+        if not line:raise HTTPException(404,'Line missing')
+        save(c,line['po_id'],line,str(price),'','Manual '+request.state.user['username'])
         c.execute('INSERT INTO audit(user_id,action,target) VALUES(?,?,?)',(request.state.user['id'],'report price',json.dumps(v)))
     return True
 

@@ -110,18 +110,21 @@ async def preview_upload(request:Request,file:UploadFile=File(...), route:bool=F
         from openpyxl import load_workbook
         try:
             book=load_workbook(io.BytesIO(content),read_only=True,data_only=True)
+            from payment_book import matches as payment_header
+            is_payment=False
             parts=[]
             for sheet in book:
                 values=[]
                 for i,row in enumerate(sheet.iter_rows(values_only=True)):
-                    if i>=20:break
+                    if i>=100:break
+                    if payment_header(row):is_payment=True
                     values.append(' | '.join(str(x or '') for x in row[:20]))
                 parts.append(sheet.title+'\n'+'\n'.join(values))
             book.close()
             text='\n\n'.join(parts)
         except Exception:raise HTTPException(422,'Workbook cannot be read')
         low=text.lower()
-        kind='payment' if 'payment document' in low else 'inventory' if any(x in low for x in ('زاريس','batch','expiry','مخزون')) else 'due_region' if any(x in low for x in ('invoiced up','riyadh','الرياض')) else 'masterlist'
+        kind='payment' if is_payment or 'payment document' in low else 'inventory' if any(x in low for x in ('زاريس','batch','expiry','مخزون')) else 'due_region' if any(x in low for x in ('invoiced up','riyadh','الرياض')) else 'masterlist'
     else:
         from starlette.concurrency import run_in_threadpool
         from operations import email_text

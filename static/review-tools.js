@@ -4,30 +4,6 @@ async function workbook(name,values){
  if(!r.ok)return toast(r.statusText);
  const a=document.createElement('a');a.href=URL.createObjectURL(await r.blob());a.download=name+'.xlsx';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)
 }
-async function paymentGrid(target,r,body={}){
- const {rows,lines}=await api('payment-advice/rows/'+r.id,'POST',body);
- target.innerHTML=`<div class="studio-split"><div><img style="width:100%" src="/api/uploads/${r.id}/source" alt=""></div><div>
- <p>${loc('Check each row against the original. Select verified rows only.','طابق كل صف مع الأصل وحدد الصفوف المتحقق منها فقط.')}</p>
- <small dir="ltr">Year · Payment · Document · Invoice · Posting · Date · Ref · SAR amount · SAR · PO · Text</small>
- <div id="payrows">${rows.map((x,i)=>`<section class="payline ${x.error?'flag':''}">
- ${x.error?`<strong>${esc(x.error)}</strong>`:`<label><input type="checkbox"> PO ${x.po} · ${x.invoice} · ${esc(x.reference)} · <b>${sar(x.amount)} SAR</b></label>
- <label>${loc('Invoice total','قيمة الفاتورة')}<input type="number" step=".01" min=".01" value="${x.due?x.due/100:''}" ${x.due?'readonly':''}></label>`}
- <textarea dir="ltr" rows="2">${esc(lines[i])}</textarea></section>`).join('')}</div>
- <div class="op-actions"><button class="secondary" id="appendRow">${loc('Add row','إضافة صف')}</button><button class="secondary" id="reRead">${loc('Recheck','إعادة الفحص')}</button><button class="primary" id="postRows">${loc('Approve selected','اعتماد المحدد')}</button></div><p role="alert"></p></div></div>`;
- const q=s=>target.querySelector(s),error=e=>q('[role=alert]').textContent=e.message;
- target.oninput=e=>{if(e.target.tagName==='TEXTAREA')q('#postRows').disabled=true};
- q('#appendRow').onclick=()=>{q('#payrows').insertAdjacentHTML('beforeend','<textarea dir="ltr"></textarea>');q('#postRows').disabled=true};
- q('#reRead').onclick=()=>paymentGrid(target,r,{prior:lines,lines:[...target.querySelectorAll('textarea')].map(x=>x.value.trim().replace(/\s+/g,' '))}).catch(error);
- q('#postRows').onclick=async()=>{
-  const picked=[...target.querySelectorAll('.payline')].flatMap((el,index)=>el.querySelector(':checked')?[{index,row:rows[index],due:el.querySelector('[type=number]').value}]:[]);
-  if(!picked.length)return error(new Error(loc('Select rows','حدد الصفوف')));
-  try{
-   const result=await api('payment-advice/review/'+r.id,'POST',picked);
-   if(result.remaining){await paymentGrid(target,r);toast(loc('Remaining rows','الصفوف المتبقية')+' '+result.remaining)}
-   else{follow.completeUpload(r.id);uploadCurrent=null;await refresh();showLedger()}
-  }catch(e){error(e)}
- }
-}
 let wordingState={labels:{},history:[]},editingWords=false;
 const phrases=new Map([...Object.keys(AR).map(k=>[AR[k],EN[k]]),...Object.keys(STATUS_AR).map(k=>[STATUS_AR[k],STATUS_EN[k]])]);
 const originalsText=new WeakMap();
@@ -138,7 +114,7 @@ function readStudio(f){
 async function priceStudio(line){
  const v=prompt(loc('Verified PO line unit price in SAR','سعر الوحدة المؤكد للبند بالريال'));
  if(!v?.trim())return;
- try{await api('reports/price','POST',{line,price:v});await loadScheduleRows()}catch(e){toast(e.message)}
+ try{await api('reports/price','POST',{line,price:v});if(view==='reports')await loadScheduleRows();else await refresh()}catch(e){toast(e.message)}
 }
 paintScheduleImages=function(){
  const host=document.querySelector('#studioResult');if(!host)return;

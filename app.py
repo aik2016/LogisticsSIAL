@@ -285,7 +285,7 @@ class Task(BaseModel):
     details: str = ''
 
 
-RELEASE='20261219-studio.1'
+RELEASE='20261219-finance.1'
 
 @app.get('/release')
 def release():
@@ -712,3 +712,4 @@ import po_workflow
 import followup
 import operations
 import studio
+import pricing

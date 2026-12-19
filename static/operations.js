@@ -60,19 +60,7 @@ async function specialReview(r){
   if(r.kind==='SADA'){
    target.innerHTML=ticketForm(await api('uploads/special/'+r.id+'/fields'),r.id);return;
   }
-  if(/\.(png|jpg|jpeg|webp)$/i.test(r.filename))return await paymentGrid(target,r);
-  const lines=await api('payment-advice/review/'+r.id);
-  target.innerHTML=`<p>${loc('Verify the payable total for each invoice. Confirm the bank deposit separately.','تحقق من المستحق لكل فاتورة. أكّد الإيداع البنكي بشكل منفصل.')}</p>
-  <form><div class="op-scroll"><table><thead><tr><th>${tr('po')}</th><th>${tr('invoice')}</th><th>${loc('Reference','المرجع')}</th><th>${loc('Posting','القيد')}</th><th>${loc('Advice','الإشعار')}</th><th>${loc('Invoice total','قيمة الفاتورة')}</th></tr></thead>
-  <tbody>${lines.map(x=>`<tr><td>${x.po}</td><td>${x.invoice}</td><td>${esc(x.reference)}</td><td>${esc(x.posting)}</td><td>${sar(x.amount)}</td><td><input aria-label="SAR ${x.invoice}" type="number" step=".01" min=".01" required value="${x.due?x.due/100:''}" ${x.due?'readonly':''}></td></tr>`).join('')}</tbody></table></div>
-  <div class="op-actions"><strong>${sar(lines.reduce((sum,x)=>sum+x.amount,0))} SAR</strong><button class="primary">${loc('Approve','اعتماد')}</button><span role="alert"></span></div></form>`;
-  target.querySelector('form').onsubmit=async e=>{
-   e.preventDefault();const fields=target.querySelectorAll('input');
-   try{
-    await api('payment-advice/review/'+r.id,'POST',lines.map((row,i)=>({row,due:fields[i].value})));
-    follow.completeUpload(r.id);uploadCurrent=null;await refresh();showLedger();
-   }catch(err){target.querySelector('[role=alert]').textContent=err.message}
-  };
+  await excelAdvice(target,r);
  }catch(e){target.textContent=e.message}
 }
 async function confirmDeposit(batch){

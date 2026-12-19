@@ -200,6 +200,7 @@ function importsView(){
 }
 async function syncSpecial(e){
  e.preventDefault();const form=e.target,fd=new FormData(form);
+ if(sheetKind==='payment'){follow.choose('payment');return follow.read({files:[fd.get('file')]})}
  if(sheetKind==='inventory')fd.set('counted_at',new Date(form.counted_at.value).toISOString());
  try{const r=await api(sheetKind==='inventory'?'admin/sync-inventory':'payment-advice','POST',fd);
  syncNotice=sheetKind==='inventory'?`${r.changed} batches updated. ${r.conflicts.join(' · ')}`:`${r.posted} payments posted`;

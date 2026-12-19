@@ -11,7 +11,8 @@ from fastapi.responses import Response
 from pydantic import BaseModel
 from app import app, db, rows
 from problems import audit
-from intake import ROW, historical_rows, accounting
+from intake import accounting
+from payment_book import review as preview
 from upload_workspace import get_review
 from updates import DOCS, document_access
 
@@ -118,48 +119,10 @@ def archive(po_id:int,request:Request):
     return Response(buf.getvalue(),media_type='application/zip',headers={'Content-Disposition':f'attachment; filename="PO-{po_id}.zip"'})
 
 
-def parse_advice(r):
-    if r['filename'].lower().endswith('.xlsx'):
-        for p,d,i,a,c,n,_ in historical_rows(r['content']):
-            require(str(c).upper()=='SAR','Only SAR supported')
-            yield [str(p),str(d),str(i),str(a),str(n),'','','']
-        return
-    for raw in r['extracted'].splitlines():
-        line=' '.join(raw.replace('|',' ').split())
-        m=ROW.fullmatch(line)
-        if m:
-            p,d,i,a,_,n=m.groups()
-            yield [p,d,i,a,n,*line.split()[4:7]]
-        elif re.search(r'^20\d\d\s+\d|\bSAR\s+\d',line,re.I):
-            raise HTTPException(422,'Unreadable payment row. Use original email or spreadsheet.')
-
-
 def cents(value):
     s=str(value).strip()
     require(re.fullmatch(r'(?:\d{1,10}|\d{1,3}(?:,\d{3}){1,3})(?:\.\d{1,2})?',s),'Check SAR amount')
     return int(Decimal(s.replace(',',''))*100)
-
-
-def preview(c,r):
-    output=[]
-    seen=set()
-    for p,d,i,a,n,posting,issued,ref in parse_advice(r):
-        key=(p,d,i)
-        require(all(re.fullmatch('[0-9]{10}',x) for x in (*key,n)) and cents(a)>0,'Check identifiers and amount')
-        po=c.execute('SELECT * FROM pos WHERE number=?',(n,)).fetchone()
-        prior=c.execute('SELECT * FROM advice_receipts WHERE payment_doc=? AND document_no=? AND invoice_no=?',key).fetchone()
-        require(key not in seen,'Repeated payment row')
-        seen.add(key)
-        if prior:
-            require(po and prior['po_id']==po['id'] and prior['cents']==cents(a),'Conflicting receipt')
-            continue
-        require(po,'Unknown PO '+n)
-        bill=c.execute('SELECT due FROM bills WHERE po_id=? AND invoice=?',(po['id'],i)).fetchone()
-        found=c.execute("SELECT value FROM invoices WHERE po_id=? AND number IN (?,?) AND value>0",(po['id'],i,ref)).fetchall()
-        due=bill[0] if bill else round(found[0][0]*100) if len(found)==1 else None
-        output.append(dict(payment=p,document=d,invoice=i,amount=cents(a),po=n,pid=po['id'],posting=posting,issued=issued,reference=ref,due=due))
-    require(output,'Duplicate advice or no readable rows')
-    return output
 
 
 @app.get('/api/payment-advice/review/{rid}')
@@ -189,24 +152,11 @@ def approve(rid:int,values:list[dict],request:Request):
         c.execute('BEGIN IMMEDIATE')
         r=get_review(c,rid,request.state.user)
         require(r['state']!='completed','Already approved')
-        remaining=[]
-        digest=r['sha256']
-        if values and 'index' in values[0]:
-            lines=payment_lines(c,r)
-            ids=[x['index'] for x in values]
-            require(len(set(ids))==len(ids) and all(isinstance(i,int) and 0<=i<len(lines) for i in ids),'Check selection')
-            selected=[lines[i] for i in ids]
-            remaining=[s for i,s in enumerate(lines) if i not in ids]
-            require(all(ROW.fullmatch(s) for s in selected),'Check payment fields')
-            require(not r['filename'].lower().endswith('.xlsx'),'Use workbook preview')
-            for s in selected:
-                try:
-                    for dt in s.split()[4:6]:datetime.strptime(dt.replace('/','.'),'%d.%m.%Y')
-                except ValueError:raise HTTPException(422,'Check date')
-            r=dict(r,extracted='\n'.join(selected))
-            digest=hashlib.sha256((digest+r['extracted']).encode()).hexdigest()
-        records=preview(c,r)
-        require(len(records)==len(values),'Refresh payment preview')
+        data=preview(c,r)
+        records=[x for x in data if x['state'] in ('new','accumulate')]
+        remaining=[x for x in data if x['state'] not in ('new','accumulate','duplicate')]
+        require(records and len(records)==len(values),'Refresh payment preview')
+        digest=hashlib.sha256((r['sha256']+json.dumps(records,sort_keys=True)).encode()).hexdigest()
         batch=c.execute('INSERT OR IGNORE INTO advice_batches(actor_id,sha256) VALUES(?,?)',(request.state.user['id'],digest))
         require(batch.rowcount,'Duplicate payment')
         bid=batch.lastrowid
@@ -217,15 +167,16 @@ def approve(rid:int,values:list[dict],request:Request):
         for x,value in zip(records,values):
             p,d,i,pid=x['payment'],x['document'],x['invoice'],x['pid']
             require(value.get('row')==x,'Payment changed. Refresh')
-            due=cents(value.get('due'))
-            require(due and (not x['due'] or x['due']==due),'Check invoice payable amount')
-            c.execute('INSERT OR IGNORE INTO bills(po_id,invoice,due) VALUES(?,?,?)',(pid,i,due))
-            require(c.execute('SELECT due FROM bills WHERE po_id=? AND invoice=?',(pid,i)).fetchone()[0]==due,'Conflicting invoice totals')
+            if x['due'] or value.get('due'):
+                due=cents(value.get('due'))
+                require(due and (not x['due'] or x['due']==due),'Check invoice payable amount')
+                c.execute('INSERT OR IGNORE INTO bills(po_id,invoice,due) VALUES(?,?,?)',(pid,i,due))
+                require(c.execute('SELECT due FROM bills WHERE po_id=? AND invoice=?',(pid,i)).fetchone()[0]==due,'Conflicting invoice totals')
+                touched.add((pid,i))
             c.execute('INSERT INTO advice_receipts VALUES(?,?,?,?,?,NULL,?)',(p,d,i,pid,x['amount'],bid))
             c.execute('INSERT INTO allocation VALUES(?,?,?,?,?,?,NULL,NULL)',(p,d,i,x['reference'],x['posting'],x['issued']))
-            touched.add((pid,i))
         for pid,i in touched:discrepancy(c,pid,i,request)
-        for pid in {x[0] for x in touched}:
+        for pid in {x['pid'] for x in records}:
             po=c.execute('SELECT * FROM pos WHERE id=?',(pid,)).fetchone()
             total,old=c.execute('SELECT sum(cents),sum(CASE WHEN batch_id!=? THEN cents ELSE 0 END) FROM advice_receipts WHERE po_id=?',(bid,pid)).fetchone()
             require(round((po['paid_amount'] or 0)*100)==old and (old or po['invoice_status']!='paid'),'Reconcile previous payments first')
@@ -233,7 +184,6 @@ def approve(rid:int,values:list[dict],request:Request):
             state='paid' if target and total>=target else 'partially_paid'
             c.execute('UPDATE pos SET paid_amount=?,invoice_status=? WHERE id=?',(total/100,state,pid))
         if remaining:
-            c.execute('INSERT OR REPLACE INTO payment_drafts VALUES(?,?)',(rid,json.dumps(remaining)))
             c.execute("UPDATE upload_reviews SET kind='payment' WHERE id=?",(rid,))
         else:c.execute("UPDATE upload_reviews SET state='completed',kind='payment',result='Approved' WHERE id=?",(rid,))
         c.execute('INSERT INTO audit(user_id,action,target) VALUES(?,?,?)',(request.state.user['id'],'payment:approved',str(bid)))
@@ -336,35 +286,3 @@ def collections_export(request:Request,po_id:int|None=None):
     book.save(output)
     return Response(output.getvalue(),media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
                     headers={'Content-Disposition':'attachment; filename="collections.xlsx"'})
-
-
-def payment_lines(c,r):
-    draft=c.execute('SELECT lines FROM payment_drafts WHERE review=?',(r['id'],)).fetchone()
-    if draft:return json.loads(draft[0])
-    lines=[' '.join(s.replace('|',' ').split()) for s in r['extracted'].splitlines()]
-    return [s for s in lines if re.search(r'\d{6}|\bSAR\s+\d|^20\d\d\s+\d',s,re.I)] or ['']
-
-
-@app.post('/api/payment-advice/rows/{rid}')
-def check_rows(request:Request,rid:int,v:dict):
-    accounting(request.state.user)
-    with db() as c:
-        c.execute('BEGIN IMMEDIATE')
-        r=get_review(c,rid,request.state.user)
-        require(r['state']!='completed','Already approved')
-        lines=payment_lines(c,r)
-        if 'lines' in v:
-            require(v.get('prior')==lines and len(v['lines'])>=len(lines),'Refresh review')
-            lines=v['lines']
-            require(all(isinstance(s,str) and len(s)<=3000 and '\n' not in s for s in lines),'Check rows')
-            c.execute('INSERT OR REPLACE INTO payment_drafts VALUES(?,?)',(rid,json.dumps(lines)))
-            c.execute("UPDATE upload_reviews SET kind='payment' WHERE id=?",(rid,))
-        out=[]
-        for s in lines:
-            try:
-                require(ROW.fullmatch(s),'Check row')
-                for dt in s.split()[4:6]:datetime.strptime(dt.replace('/','.'),'%d.%m.%Y')
-                out.append(preview(c,dict(r,extracted=s))[0])
-            except ValueError:out.append({'error':'Check date'})
-            except HTTPException as exc:out.append({'error':exc.detail})
-        return dict(lines=lines,rows=out)

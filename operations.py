@@ -1,5 +1,6 @@
 """Follow-up records. Advice is recorded separately from bank confirmation."""
-import io, re, zipfile
+import io, re, zipfile, json, hashlib
+from datetime import datetime
 from datetime import date
 from email import policy
 from email.parser import BytesParser
@@ -188,12 +189,30 @@ def approve(rid:int,values:list[dict],request:Request):
         c.execute('BEGIN IMMEDIATE')
         r=get_review(c,rid,request.state.user)
         require(r['state']!='completed','Already approved')
+        remaining=[]
+        digest=r['sha256']
+        if values and 'index' in values[0]:
+            lines=payment_lines(c,r)
+            ids=[x['index'] for x in values]
+            require(len(set(ids))==len(ids) and all(isinstance(i,int) and 0<=i<len(lines) for i in ids),'Check selection')
+            selected=[lines[i] for i in ids]
+            remaining=[s for i,s in enumerate(lines) if i not in ids]
+            require(all(ROW.fullmatch(s) for s in selected),'Check payment fields')
+            require(not r['filename'].lower().endswith('.xlsx'),'Use workbook preview')
+            for s in selected:
+                try:
+                    for dt in s.split()[4:6]:datetime.strptime(dt.replace('/','.'),'%d.%m.%Y')
+                except ValueError:raise HTTPException(422,'Check date')
+            r=dict(r,extracted='\n'.join(selected))
+            digest=hashlib.sha256((digest+r['extracted']).encode()).hexdigest()
         records=preview(c,r)
         require(len(records)==len(values),'Refresh payment preview')
-        batch=c.execute('INSERT OR IGNORE INTO advice_batches(actor_id,sha256) VALUES(?,?)',(request.state.user['id'],r['sha256']))
+        batch=c.execute('INSERT OR IGNORE INTO advice_batches(actor_id,sha256) VALUES(?,?)',(request.state.user['id'],digest))
         require(batch.rowcount,'Duplicate payment')
         bid=batch.lastrowid
-        c.execute('INSERT INTO advice_sources VALUES(?,?)',(bid,rid))
+        if c.execute('SELECT 1 FROM advice_sources WHERE review=?',(rid,)).fetchone():
+            c.execute('INSERT INTO extra_sources VALUES(?,?)',(bid,rid))
+        else:c.execute('INSERT INTO advice_sources VALUES(?,?)',(bid,rid))
         touched=set()
         for x,value in zip(records,values):
             p,d,i,pid=x['payment'],x['document'],x['invoice'],x['pid']
@@ -213,9 +232,12 @@ def approve(rid:int,values:list[dict],request:Request):
             target=round((po['value'] or 0)*100)-c.execute('SELECT coalesce(sum(adjustment),0) FROM bills WHERE po_id=?',(pid,)).fetchone()[0]
             state='paid' if target and total>=target else 'partially_paid'
             c.execute('UPDATE pos SET paid_amount=?,invoice_status=? WHERE id=?',(total/100,state,pid))
-        c.execute("UPDATE upload_reviews SET state='completed',kind='payment',result='Approved' WHERE id=?",(rid,))
+        if remaining:
+            c.execute('INSERT OR REPLACE INTO payment_drafts VALUES(?,?)',(rid,json.dumps(remaining)))
+            c.execute("UPDATE upload_reviews SET kind='payment' WHERE id=?",(rid,))
+        else:c.execute("UPDATE upload_reviews SET state='completed',kind='payment',result='Approved' WHERE id=?",(rid,))
         c.execute('INSERT INTO audit(user_id,action,target) VALUES(?,?,?)',(request.state.user['id'],'payment:approved',str(bid)))
-        return {'posted':len(records)}
+        return {'posted':len(records),'remaining':len(remaining)}
 
 
 @app.get('/api/payment-advice/ledger/list')
@@ -224,7 +246,7 @@ def ledger(request:Request):
     with db() as c:
         return rows(c,"""SELECT r.*,p.number,s.review,a.reference,a.posting,a.issued,a.bank_date,b.due,b.adjustment,b.reason
           FROM advice_receipts r JOIN pos p ON p.id=r.po_id
-          LEFT JOIN advice_sources s ON s.batch=r.batch_id
+          LEFT JOIN (SELECT * FROM advice_sources UNION ALL SELECT * FROM extra_sources) s ON s.batch=r.batch_id
           LEFT JOIN allocation a ON a.payment=r.payment_doc AND a.doc=r.document_no AND a.invoice=r.invoice_no
           LEFT JOIN bills b ON b.po_id=r.po_id AND b.invoice=r.invoice_no ORDER BY r.batch_id DESC""")
 
@@ -314,3 +336,35 @@ def collections_export(request:Request,po_id:int|None=None):
     book.save(output)
     return Response(output.getvalue(),media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
                     headers={'Content-Disposition':'attachment; filename="collections.xlsx"'})
+
+
+def payment_lines(c,r):
+    draft=c.execute('SELECT lines FROM payment_drafts WHERE review=?',(r['id'],)).fetchone()
+    if draft:return json.loads(draft[0])
+    lines=[' '.join(s.replace('|',' ').split()) for s in r['extracted'].splitlines()]
+    return [s for s in lines if re.search(r'\d{6}|\bSAR\s+\d|^20\d\d\s+\d',s,re.I)] or ['']
+
+
+@app.post('/api/payment-advice/rows/{rid}')
+def check_rows(request:Request,rid:int,v:dict):
+    accounting(request.state.user)
+    with db() as c:
+        c.execute('BEGIN IMMEDIATE')
+        r=get_review(c,rid,request.state.user)
+        require(r['state']!='completed','Already approved')
+        lines=payment_lines(c,r)
+        if 'lines' in v:
+            require(v.get('prior')==lines and len(v['lines'])>=len(lines),'Refresh review')
+            lines=v['lines']
+            require(all(isinstance(s,str) and len(s)<=3000 and '\n' not in s for s in lines),'Check rows')
+            c.execute('INSERT OR REPLACE INTO payment_drafts VALUES(?,?)',(rid,json.dumps(lines)))
+            c.execute("UPDATE upload_reviews SET kind='payment' WHERE id=?",(rid,))
+        out=[]
+        for s in lines:
+            try:
+                require(ROW.fullmatch(s),'Check row')
+                for dt in s.split()[4:6]:datetime.strptime(dt.replace('/','.'),'%d.%m.%Y')
+                out.append(preview(c,dict(r,extracted=s))[0])
+            except ValueError:out.append({'error':'Check date'})
+            except HTTPException as exc:out.append({'error':exc.detail})
+        return dict(lines=lines,rows=out)

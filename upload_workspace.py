@@ -133,7 +133,7 @@ async def preview_upload(request:Request,file:UploadFile=File(...), route:bool=F
         elif filename.lower().startswith('nupco po') and kind in ('','PO'):kind='PO'
         if re.search(r"following\s+changes\s+are\s+done\s+in\s+PO",text,re.I):
             kind="PO"
-        if re.search(r'payment\s+advice',text,re.I):kind='payment'
+        if re.search(r'payment\s+advice|payment\s+document.*invoice|20\d\d\s+\d{10}\s+\d{10}\s+\d{10}',text,re.I):kind='payment'
         elif re.search(r'ticket\s*(id|details)|sada.nupco.com/tickets',text,re.I):kind='SADA'
         elif goods_receipt.parse(text) or filename.upper().startswith('GR_ACK'):kind='GR'
         if route and content.startswith(b"%PDF-") and kind=="ASN":

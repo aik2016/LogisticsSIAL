@@ -60,6 +60,7 @@ async function specialReview(r){
   if(r.kind==='SADA'){
    target.innerHTML=ticketForm(await api('uploads/special/'+r.id+'/fields'),r.id);return;
   }
+  if(/\.(png|jpg|jpeg|webp)$/i.test(r.filename))return await paymentGrid(target,r);
   const lines=await api('payment-advice/review/'+r.id);
   target.innerHTML=`<p>${loc('Verify the payable total for each invoice. Confirm the bank deposit separately.','تحقق من المستحق لكل فاتورة. أكّد الإيداع البنكي بشكل منفصل.')}</p>
   <form><div class="op-scroll"><table><thead><tr><th>${tr('po')}</th><th>${tr('invoice')}</th><th>${loc('Reference','المرجع')}</th><th>${loc('Posting','القيد')}</th><th>${loc('Advice','الإشعار')}</th><th>${loc('Invoice total','قيمة الفاتورة')}</th></tr></thead>
@@ -169,7 +170,7 @@ reportView=function(){
  main.querySelector('.page-title').insertAdjacentHTML('afterend',tabs(entries,reportSection,'switchReport'));
  for(const el of main.children){
   if(el.matches('.page-title,.workspace-tabs,.op-nav'))continue;
-  let tab=el===received?'orders':el.matches('.daily-report')?'team':el.matches('.report-finance')?'payments':el.matches('.report-items')?'inventory':'overview';
+  let tab=el.matches('.studio,.schedule-builder')?'overview':el===received?'orders':el.matches('.daily-report')?'team':el.matches('.report-finance')?'payments':el.matches('.report-items')?'inventory':'overview';
   el.hidden=tab!==reportSection && !(el===tools&&['inventory','orders'].includes(reportSection));
   if(!el.hidden&&el.matches('.report-items,.report-finance'))el.open=true;
  }

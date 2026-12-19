@@ -56,3 +56,16 @@ with tempfile.TemporaryDirectory() as temp:
     book=load_workbook(io.BytesIO(client.get('/api/payment-advice/reports/collections.xlsx').content))
     assert book['Invoices']['G2'].value==18.75 and book['Payments'].max_row==3
     print('Operations checks passed')
+    source=text.replace('2002498461','2002498462').replace('510743953','510743954')
+    raw=source.splitlines()[1:]
+    rid=upload(raw[0]+'\n'+raw[1].replace('SAR','S4R'))['id']
+    check=f'payment-advice/rows/{rid}'
+    path=f'payment-advice/review/{rid}'
+    first=post(check,{})
+    assert first['rows'][1]['error']
+    assert post(path,[dict(index=0,row=first['rows'][0],due='100')])['remaining']==1
+    second=post(check,{})
+    fixed=post(check,dict(prior=second['lines'],lines=raw[1:]))
+    assert post(path,[dict(index=0,row=fixed['rows'][0],due='3207.37')])['remaining']==0
+    assert len(client.get('/api/payment-advice/ledger/list').json())==4
+    print('Partial review passed')

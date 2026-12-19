@@ -596,20 +596,21 @@
   }
   labels.inventoryLabel = 'المخزون|Stock';
   let automatic=false, progress='', query='', cursor=0, failedFiles=[];
+  let bucket=0;
+  function category(s){
+    if(s.error)return 4;
+    if(s.duplicate||completedDoc(s)||s.result?.kind==='duplicate')return 3;
+    return ready(s)?1:2
+  }
   function controls(){
-    const counts=[
-      [say('Booked','تم الحجز'), queue.filter(s=>s.saved).length],
-      [say('Ready','جاهز'),queue.filter(ready).length],
-      [say('Skipped duplicates','مكرر'),queue.filter(s=>!s.saved&&s.result?.kind==='duplicate').length],
-      [say('Failed','تعذر التنفيذ'),queue.filter(s=>s.error).length]
-    ];
+    const counts=[say('Uploaded','المرفوع'),say('Ready','جاهز'),say('Needs review','للمراجعة'),say('Duplicates','مكرر'),say('Failed','تعذر التنفيذ')].map((title,i)=>[title,queue.filter(s=>!i||!s.saved&&category(s)===i).length]);
     return '<div class="dc-panel"><div class="dc-tools">'+
       action(say('Review first','مراجعة أولاً'),'mode(false)',!automatic?'primary':'')+
       action(say('Auto-book verified ASNs','حجز المعتمد تلقائيًا'),'mode(true)',automatic?'primary':'')+
       '<form data-inbox><input type="search" name="q" aria-label="ASN / PO" placeholder="'+say('ASN, PO or file','الإشعار أو الأمر أو الملف')+'" value="'+esc(query)+'">'+
       '<button '+(busy?'disabled':'')+'>'+say('ASN history','سجل إشعارات الشحن')+'</button></form></div>'+
       (progress?'<strong role="status">'+esc(progress)+'</strong>':'')+
-      (queue.length?'<div class="dc-stats">'+counts.map(([title,n])=>'<div><strong>'+n+'</strong>'+title+'</div>').join('')+'</div>':'')+
+      (queue.length?'<div class="dc-stats">'+counts.map(([title,n],i)=>'<button type="button" onclick="follow.bucket('+i+')"><strong>'+n+'</strong>'+title+'</button>').join('')+'</div>':'')+
       (cursor?action(say('Older records','سجلات أقدم'),'history(true)'):'')+
       (failedFiles.length?action(say('Retry failed uploads','إعادة رفع الملفات المتعثرة'),'retry()'):'')+'</div>';
   }
@@ -658,7 +659,7 @@
           '</div>' +
           queue
             .map((s, i) =>
-              s.saved || exceptions && (s.duplicate || completedDoc(s) || s.saved || ready(s) || s.result?.kind === 'duplicate') ? '' : fileCard(s, i),
+              s.saved || bucket&&category(s)!==bucket || exceptions && (s.duplicate || completedDoc(s) || s.saved || ready(s) || s.result?.kind === 'duplicate') ? '' : fileCard(s, i),
             )
             .join('')
         : '')
@@ -865,7 +866,7 @@
           if(target!==queue)return;
           failedFiles.push(file);target.push({name:file.name,error:e.message});
         }
-        progress=say('Read ','تمت القراءة ')+(++done)+' / '+files.length;
+        bucket=0;progress=say('Read ','تمت القراءة ')+(++done)+' / '+files.length;
         draw();
       }
     };
@@ -1038,7 +1039,9 @@
       chosen='';
       go('imports');
     },
+    bucket(i){bucket=i;exceptions=false;draw()},
     only(x) {
+      bucket=0;
       exceptions = x;
       draw();
     },

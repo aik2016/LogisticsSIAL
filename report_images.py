@@ -28,7 +28,7 @@ def schedule_image_rows():
         unbooked = max(0, remaining - int(line['reserved_qty'] or 0))
         if unbooked:
             result.append({'po_number': po['number'], 'region': po['region'] or 'Unassigned',
-                           'item': line['item_code'], 'date': date_key(line['due_date']),
+                           'address':line.get('address') or po.get('address'),'item': line['item_code'], 'date': date_key(line['due_date']),
                            'quantity': unbooked, 'kind': 'pending',
                            'pcs_per_box': line['pcs_per_box'], 'boxes_per_pallet': line['boxes_per_pallet']})
     with db() as c:
@@ -42,7 +42,7 @@ def schedule_image_rows():
             continue
         planned = date_key(booking['asn_date'])
         result.append({'po_number': po['number'], 'region': po['region'] or 'Unassigned',
-                       'item': line['item_code'], 'date': planned or date_key(line['due_date']),
+                       'address':line.get('address') or po.get('address'),'item': line['item_code'], 'date': planned or date_key(line['due_date']),
                        'date_source': 'ASN planned delivery' if planned else 'PO due date',
                        'quantity': booking['quantity'], 'kind': 'booked',
                        'pcs_per_box': line['pcs_per_box'], 'boxes_per_pallet': line['boxes_per_pallet']})

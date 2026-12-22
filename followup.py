@@ -259,6 +259,11 @@ def review_dates(key: int, v: dict, request: Request):
     return {"ok": True}
 
 
+def fully_issued(c,line):
+    return c.execute('''SELECT coalesce(sum(il.quantity),0)>=l.quantity-coalesce(l.cancelled_qty,0)
+      AND count(il.id)>0 FROM po_lines l JOIN invoice_lines il ON il.po_line_id=l.id
+      JOIN invoices i ON i.id=il.invoice_id WHERE l.id=? AND i.status IN ('gr_issued','uploaded','paid')''',(line,)).fetchone()[0]
+
 def evaluate(c, v, doc):
     errors = []
     for k in ("po", "asn", "invoice", "destination", "delivery", "lots"):
@@ -311,6 +316,10 @@ def evaluate(c, v, doc):
             errors.append("line")
             continue
         l = match[0]
+        if fully_issued(c,l['id']):
+            errors.append('grFull')
+            x['blocked']=True
+            continue
         x["line"] = l["line_no"]
         b = next((b for b in batches if b["item_code"] == x["sku"] and b["batch_no"] == x.get("batch")), None)
         if not b:
@@ -498,6 +507,9 @@ def inspect(key: int, v: dict, request: Request, confirm: str = ""):
         auto = bool(source.get("auto_eligible") and not source.get("conflicts")
                     and result["kind"] in ("new", "partial")
                     and all(x.get("manufactured") and x.get("line") for x in source["lots"]))
+        if 'grFull' in result.get('issues',[]):
+            result['excluded']=[n for n,x in enumerate(v['lots']) if x.get('blocked')]
+            result['reason']='GRs created in full for the item line.'
         if not confirm:
             return dict(**result, automatic=auto, warehouse=v["warehouse"], checks=v["checks"])
         if confirm == "automatic":
@@ -549,6 +561,8 @@ def inspect(key: int, v: dict, request: Request, confirm: str = ""):
             "UPDATE appointment SET sequence=(SELECT coalesce(max(sequence),0)+1 FROM appointment),invoice=?,payload=? WHERE id=?",
             (iid, json.dumps(v), key),
         )
+        from summaries import operational
+        operational(c,doc['digest'],actor,v['po'],confirm,asn=v)
         return dict(saved=iid)
 
 

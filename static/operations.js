@@ -144,17 +144,18 @@ function uploadTabs(){
  if(['imports_apply','pos_edit','invoice_edit','accounting_edit'].some(can))entries.push(['imports',loc('Inbox','الوارد')]);
  if(['pos_view','pos_edit','invoice_edit','reports_view'].some(can))entries.push(['shipments',loc('Shipments','الشحنات')]);
  if(can('pos_edit'))entries.push(['library',loc('Archive','الأرشيف')]);
+ entries.push(['runs',loc('Upload reports','تقارير الرفع')]);
  return tabs(entries,view,'go')
 }
 let reportSection='overview';
-function switchReport(k){reportSection=k;reportView()}
+function switchReport(k){if(k==='outstanding')return go(k);reportSection=k;reportView()}
 const previousReports=reportView;
 reportView=function(){
  previousReports();
  const tools=document.querySelector('.report-tools');
  if(!tools)return;
  const main=tools.closest('main'),received=tools.previousElementSibling;
- const entries=[['overview',loc('Overview','نظرة عامة')],['orders',loc('Orders','الأوامر')],['inventory',tr('inventory')],['payments',loc('Payments','المدفوعات')],['team',loc('Performance','الأداء')]];
+ const entries=[['outstanding',loc('Outstanding','المتبقي')],['overview',loc('Overview','نظرة عامة')],['orders',loc('Orders','الأوامر')],['inventory',tr('inventory')],['payments',loc('Payments','المدفوعات')],['team',loc('Performance','الأداء')]];
  main.querySelector('.page-title').insertAdjacentHTML('afterend',tabs(entries,reportSection,'switchReport'));
  for(const el of main.children){
   if(el.matches('.page-title,.workspace-tabs,.op-nav'))continue;
@@ -168,7 +169,7 @@ reportView=function(){
 };
 const baseOperationsShell=shell;
 shell=function(content,title,subtitle){
- const uploads=['imports','library','shipments'].includes(view);
+ const uploads=['imports','library','shipments','runs'].includes(view);
  if(uploads)content=uploadTabs()+content;
  if(view==='inventory')content=pickPanel()+content;
  if(view==='open'&&selectedPO&&can('accounting_edit'))content+=`<details class="card" id="ledger"><summary>${loc('Payment history','سجل الدفعات')}</summary><section></section></details>`;

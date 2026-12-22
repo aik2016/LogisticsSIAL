@@ -419,6 +419,7 @@
     esc(title) +
     '</button>';
   const labelsMore = {
+    grFull:'صدرت مستندات الاستلام لكامل كمية البند.|GRs created in full for the item line.',
     approvalMissing: 'بانتظار إشعار معتمد من المصدر • لم يُحجز المخزون|Awaiting an approved ASN • No stock reserved',
     anniversary:
       "الصلاحية تساوي تاريخ الإنتاج مضافًا إليه خمس سنوات ناقص يوم واحد|Expiry must be five years after manufacture minus one day",
@@ -675,10 +676,11 @@
     }
   };
   let chosen='', originals=new Map();
-  const books=['inventory','due_region','masterlist','payment','sial_formatted'];
+  const books=['nup','inventory','due_region','masterlist','payment','sial_formatted'];
   function types(){
     return {
       '':say('Auto-detect • Mixed files','تحديد تلقائي • ملفات متنوعة'),
+      ...(user.is_admin?{nup:say('NUPCO report','تقرير نوبكو'),mail:say('Titan message','رسالة بريد')}:{}),
       PO:say('New purchase order','أمر شراء جديد'),
       ...(user.is_admin?{revision:say('Revised purchase order','أمر شراء معدّل')}:{}),
       ...(can('invoice_edit')?{ASN:say('ASN • New, approved or revised','إشعار شحن • جديد أو معتمد أو معدّل')}:{}),
@@ -703,9 +705,13 @@
       .map(([k,v])=>'<option value="'+k+'" '+(k===value?'selected':'')+'>'+v+'</option>').join('')+'</select>';
   }
   function fileCard(s,i){
+    if(s.ref&&!s.duplicate)return '<article class="dc-file"><bdi>'+esc(s.name)+'</bdi><button class="primary" onclick="'+(s.mail?'hub.mail':'hub.open')+'('+s.ref+')">'+say('Compare','مقارنة')+'</button></article>';
+    if(s.error&&!s.id&&!s.doc)return '<article class="dc-file">'+esc(s.name)+' · '+esc(s.error)+'</article>';
     if(s.duplicate)return `<article class="dc-file duplicate">${esc(s.name)} · ${say('Duplicate','مكرر')} ${s.duplicatePO?orderLink(s.duplicatePO):''}</article>`;
     const file=originals.get(s);
     const head=file&&!s.saved?'<div class="dc-file"><bdi>'+esc(file.name)+'</bdi>'+picker(s.doc?s.type:'ASN',i,!!s.doc?.workbook)+'</div>':'';
+    const excluded=s.result?.excluded||[];
+    if(excluded.length) return '<div class="queue-entry">'+head+card(s,i)+'<div class="op-actions">'+esc(excluded.map(n=>s.lots[n].line+' '+s.lots[n].sku).join(', '))+(excluded.length<s.lots.length?action(say('Exclude received','استبعاد المستلم'),'exclude('+i+')','secondary'):'')+'</div></div>';
     if(!s.doc)return head?'<div class="queue-entry">'+head+card(s,i)+'</div>':card(s,i);
     const state=completedDoc(s)?say('Already processed','سبق التعامل معه'):
       !s.type?say('Choose the document type','حدد نوع المستند'):say('Review required','تحتاج مراجعة');
@@ -735,6 +741,10 @@
   }
   async function classify(file,kind){
     const fd=new FormData();fd.append('file',file);
+    if(user.is_admin&&(kind==='nup'||kind==='mail'||!kind&&/\.xlsx$/i.test(file.name))){
+      const ref=await api('reference?force='+(['nup','mail'].includes(kind)),'POST',fd);
+      if(ref.id)return [{mail:ref.kind==='Mail',ref:ref.id,duplicate:ref.duplicate,name:file.name,type:ref.kind}];
+    }
     if(kind==='payment'&&!/\.xlsx$/i.test(file.name))throw Error(say('Choose an Excel file (.xlsx)','اختر ملف إكسل'));
     const pdf=/\.pdf$/i.test(file.name);
     const response=kind==='ASN'&&pdf&&can('invoice_edit')
@@ -856,6 +866,7 @@
     document.querySelector('#upload-review')?.replaceChildren();
     failedFiles=[];query='';cursor=0;
     let done=0;
+    const cursorId=await api('uploads/runs/start').catch(()=>null);
     const worker=async()=>{
       while(waiting.length && target===queue){
         const file=waiting.shift();
@@ -874,6 +885,7 @@
     try{
       await Promise.all(Array.from({length:Math.min(files.length,3)},worker));
       if(target!==queue)return;
+      try{await hub.log(files,target,originals,cursorId,reason)}catch(e){toast(e.message)}
       if(allowAuto&&automatic){
         for(const row of target){
           if(target!==queue)return;
@@ -1049,6 +1061,11 @@
     edit(i) {
       editing = editing === i ? -1 : i;
       draw();
+    },
+    async exclude(i){
+      const s=queue[i];
+      if(!confirm(say('Exclude fully received lines and recheck remaining items?','استبعاد البنود المستلمة بالكامل وإعادة فحص الباقي؟')))return;
+      s.lots=s.lots.filter((x,n)=>!s.result.excluded.includes(n));await checkRow(s);draw()
     },
     approve,
     recheck,

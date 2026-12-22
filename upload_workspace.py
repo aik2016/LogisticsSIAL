@@ -302,6 +302,9 @@ def submit(review_id:int,value:Approval,request:Request):
             c.execute('INSERT INTO gr_files VALUES(?,?,?)',(gr['number'],existing['id'] if existing else doc_id,value.evidence_only))
         state = 'needs_review' if result.startswith(('Review','Awaiting')) else 'completed'
         c.execute("UPDATE upload_reviews SET state=?,kind=?,po_id=?,result=? WHERE id=?",(state,value.kind,value.po_id,result,review_id))
+        if gr and state=='completed':
+            from summaries import operational
+            operational(c,r['sha256'],request.state.user['username'],po['number'],'Evidence' if value.evidence_only else 'GR',gr=gr)
         # Original extraction remains immutable; corrections are retained in the audit.
         if value.text!=r['extracted']:
             c.execute('INSERT INTO audit(user_id,action,target) VALUES(?,?,?)',(request.state.user['id'],'upload:review_correction',json.dumps({'upload_id':review_id,'reviewed_text':value.text})))

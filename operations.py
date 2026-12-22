@@ -187,6 +187,9 @@ def approve(rid:int,values:list[dict],request:Request):
             c.execute("UPDATE upload_reviews SET kind='payment' WHERE id=?",(rid,))
         else:c.execute("UPDATE upload_reviews SET state='completed',kind='payment',result='Approved' WHERE id=?",(rid,))
         c.execute('INSERT INTO audit(user_id,action,target) VALUES(?,?,?)',(request.state.user['id'],'payment:approved',str(bid)))
+        from summaries import capture
+        capture(c,c.execute('SELECT sha256 FROM upload_reviews WHERE id=?',(rid,)).fetchone()[0],request.state.user['username'],
+            rows(c,"SELECT 'Payment' Event,p.number PO,a.invoice_no Invoice,a.payment_doc Payment,a.cents/100.0 Amount FROM advice_receipts a JOIN pos p ON p.id=a.po_id WHERE batch_id=?",(bid,)))
         return {'posted':len(records),'remaining':len(remaining)}
 
 

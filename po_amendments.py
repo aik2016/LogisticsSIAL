@@ -98,6 +98,7 @@ async def amendment_apply(request:Request,file:UploadFile=File(...),fingerprint:
         c.execute('BEGIN IMMEDIATE')
         prior,current,changes,announced=proposal(c,content)
         po_id=prior['po']['id'];old={x['line_no']:x for x in prior['lines']}
+        old_prices=dict(c.execute('SELECT l.line_no,d.price FROM delivery_price d JOIN po_lines l ON d.line=l.id WHERE l.po_id=?',(po_id,)))
         new={x['line_no']:x for x in current['lines']}
         for line_no,old_line in old.items():
             shipped=c.execute("""SELECT
@@ -142,6 +143,12 @@ async def amendment_apply(request:Request,file:UploadFile=File(...),fingerprint:
         c.execute("UPDATE upload_reviews SET state='completed',kind='PO',po_id=?,result='PO saved' WHERE sha256=? AND deleted_at IS NULL",(po_id,digest))
         from pricing import apply_prices
         apply_prices(c,po_id,current['prices'],'PDF '+str(doc_id),True)
+        new_prices=dict(c.execute('SELECT l.line_no,d.price FROM delivery_price d JOIN po_lines l ON d.line=l.id WHERE l.po_id=?',(po_id,)))
+        for line in old_prices.keys()|new_prices.keys():
+            if old_prices.get(line)!=new_prices.get(line):
+                changes.append(dict(line=line,change='Price',before=old_prices.get(line),after=new_prices.get(line)))
+        from summaries import operational
+        operational(c,digest,request.state.user['username'],current['po']['number'],'Revision',changes=changes)
         revision=c.execute('''INSERT INTO po_revisions(po_id,previous_snapshot,new_snapshot,previous_document_ids,new_document_id,changed_by)
             VALUES(?,?,?,?,?,?)''',(po_id,json.dumps(prior,ensure_ascii=False),json.dumps(current,ensure_ascii=False),
                                     json.dumps(previous_docs),doc_id,request.state.user['id'])).lastrowid

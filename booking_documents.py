@@ -116,6 +116,8 @@ def apply_evidence(c,doc_id,po_id,kind,text,user):
                 return finish('Review booked quantity against batch allocations')
             matches=c.execute("SELECT id,item_code FROM po_lines WHERE po_id=? AND ltrim(line_no,'0')=?",(po_id,line['number'].lstrip('0'))).fetchall()
             if len(matches)!=1 or matches[0]['item_code']!=line['item']:return finish('Review PO item match')
+            from followup import fully_issued
+            if fully_issued(c,matches[0]['id']):return finish('Review · GRs created in full for the item line.')
             for lot in lots:
                 batch=c.execute('SELECT id,expiry_date FROM batches WHERE batch_no=? AND item_code=?',(lot['batch'],line['item'])).fetchone()
                 if batch and batch['expiry_date'] and batch['expiry_date']!=datetime.strptime(lot['expires'],'%d-%m-%Y').date().isoformat():return finish('Review expiry '+lot['batch'])

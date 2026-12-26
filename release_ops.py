@@ -79,12 +79,23 @@ def stock_export(ar:bool=False):
     table=[fields]+[[b['item_code'],b['batch_no'],b['mfg_date'],b['expiry_date'],b['quantity'],b['quantity']-b['free'],b['free']] for b in sorted(stock,key=lambda b:(b['item_code'],b['batch_no']))]
     return excel({'المخزون' if ar else 'Inventory':table},'inventory',ar)
 
+def odoo_header(row):
+    labels={str(v or '').strip() for v in row}
+    return {'الموقع','المنتج','رقم الدفعة/الرقم التسلسلي'}<=labels
+
+def odoo_source(raw):
+    try:
+        book=load_workbook(io.BytesIO(raw),read_only=True,data_only=True)
+        try:return odoo_header(next(book.active.values,()))
+        finally:book.close()
+    except Exception:return False
+
 def parse_stock(raw):
     with ZipFile(io.BytesIO(raw)) as z:
         check(sum(x.file_size for x in z.infolist())<45000000,'Workbook too large')
     book=load_workbook(io.BytesIO(raw),read_only=True,data_only=True)
     data=book.active.values
-    header=list(next(data))
+    header=[str(k or '').strip() for k in next(data)]
     cols=[header.index(k) for k in ['الموقع','المنتج','رقم الدفعة/الرقم التسلسلي','الكمية في المخزون','الوحدة']]
     result={}
     for i,row in enumerate(data,2):
@@ -103,7 +114,8 @@ def parse_stock(raw):
         v=result.setdefault(key,dict(item=key[0],batch=key[1],mfg=made,expiry=str(expiry),qty=0))
         check(v['mfg']==made,f'Conflicting manufacture dates at row {i}')
         v['qty']+=int(q)
-    check(result,'No Zarys batches')
+    book.close()
+    check(result,'No Zarys batches ending in E. Check the lot column.')
     return result
 
 def compare_stock(c,source):
@@ -128,6 +140,7 @@ def preview_stock(file:UploadFile,request:Request):
     except Exception: raise HTTPException(422,'Use the original Odoo stock.quant workbook')
     token=secrets.token_hex(20)
     with db() as c:
+        c.execute('BEGIN IMMEDIATE')
         data=compare_stock(c,source)
         c.execute("INSERT INTO stock_review(token,digest,actor,payload) VALUES(?,?,?,?)",(token,hashlib.sha256(raw).hexdigest(),request.state.user['username'],json.dumps(data)))
     return dict(token=token,rows=data)
@@ -147,6 +160,8 @@ def approve_stock(token:str,request:Request,selected:list[int]):
             c.execute("""INSERT INTO batches(item_code,batch_no,mfg_date,expiry_date,quantity) VALUES(:item,:batch,:mfg,:expiry,:qty)
             ON CONFLICT(item_code,batch_no) DO UPDATE SET quantity=excluded.quantity""",x)
         c.execute("UPDATE stock_review SET applied=? WHERE token=?",(json.dumps(dict(time=datetime.now(timezone.utc).isoformat(),rows=selected)),token))
+        c.execute("UPDATE upload_reviews SET kind='odoo',state='completed',result=? WHERE sha256=? AND state!='completed' AND deleted_at IS NULL",
+                  (f'Odoo · {len(set(selected))} batches updated',s['digest']))
         c.execute('INSERT INTO audit(user_id,action,target) VALUES(?,?,?)',(request.state.user['id'],'Odoo stock approval',token))
     return len(set(selected))
 

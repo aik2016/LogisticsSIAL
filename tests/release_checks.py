@@ -41,6 +41,12 @@ with tempfile.TemporaryDirectory() as d:
     book.save(buf)
     def preview():
         return admin.post('/api/odoo',files={'file':('test.xlsx',buf.getvalue())}).json()
+    upload=admin.post('/api/uploads/preview?route=true',files={'file':('stock.xlsx',buf.getvalue())}).json()
+    assert upload['kind']=='odoo' and 'Batch number' not in upload['text']
+    endpoint='/api/uploads/'+str(upload['id'])
+    with app.db() as c:c.execute("UPDATE upload_reviews SET kind='inventory' WHERE id=?",(upload['id'],))
+    assert admin.get(endpoint).json()['kind']=='odoo'
+    assert admin.post(endpoint+'/workbook-submit',json={'kind':'inventory'}).status_code==422
     first=preview()
     assert [x['qty'] for x in first['rows']]==[30,4]
     assert first['rows'][0]['reserved']==10
@@ -51,6 +57,7 @@ with tempfile.TemporaryDirectory() as d:
     token=preview()['token']
     assert admin.post('/api/odoo/'+token,json=[0,1]).json()==2
     assert admin.post('/api/odoo/'+token,json=[0]).status_code==422
+    assert admin.get(endpoint).json()['state']=='completed'
     assert load_workbook(io.BytesIO(admin.get('/api/stock-export').content)).active['G2'].value==20
     report=admin.get('/api/reports/weekly?week=2026-12-25&live=true').json()
     assert report['start']=='2026-12-19'

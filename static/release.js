@@ -41,26 +41,85 @@ shell=function(content,...args){
  releaseShell(content,...args);
  if(work)loadWork();
 };
-async function compareOdoo(input){
- const h=document.querySelector('#s-compare'),f=new FormData();f.append('file',input.files[0]);input.value='';
+const reviewOtherFile=showUploadReview;
+showUploadReview=function(){
+ const r=uploadCurrent;
+ if(r?.kind!=='odoo')return reviewOtherFile();
+ const h=document.querySelector('#upload-review');
+ h.innerHTML='<section class="s-panel" id="odoo-review"></section>';
+ drawOdoo(h.firstChild,r.file,r.id);
+};
+function compareOdoo(input){
+ const file=input.files[0];input.value='';
+ if(file)drawOdoo(document.querySelector('#s-compare'),file);
+}
+async function drawOdoo(host,file,review){
+ const h=document.createElement('div');h.className='odoo';host.replaceChildren(h);
+ if(!isOwner()){h.textContent=loc('The primary administrator must review Odoo stock.','مراجعة مخزون أودو متاحة للمسؤول الرئيسي فقط');return}
+ const fd=new FormData();fd.append('file',file);
  h.innerHTML='<progress></progress>';
  try{
- const r=await api('odoo','POST',f);
- const rows=r.rows.map(x=>[x.item,x.batch,x.mfg,x.expiry,x.old,x.qty,x.qty==null?'—':x.qty-(x.old||0),x.reserved,x.state]);
- const columns=lang==='ar'?['الصنف','الدفعة','الإنتاج','الانتهاء','سيال','أودو','الفرق','المحجوز','الحالة']:['Item','Batch','Mfg','Expiry','Sial','Odoo','Change','Booked','Status'];
- const states={'New batch':'دفعة جديدة',Change:'تعديل',Match:'مطابق','Missing in Odoo':'غير موجود في أودو','Unknown item':'صنف غير معروف','Below reserved':'أقل من المحجوز','Date conflict':'تعارض التواريخ'};
- if(lang==='ar')rows.forEach(x=>x[8]=states[x[8]]);
- h.innerHTML=`<div class="s-tools"><strong>Zarys · ${rows.length}</strong><button class="secondary">${loc('Select eligible','تحديد المتاح')}</button><button class="primary">${loc('Approve selected','اعتماد المحدد')}</button><button class="secondary">Excel</button><button class="secondary">${loc('Dismiss','إغلاق')}</button></div>`+releaseTable(['',...columns],rows.map(x=>['',...x]));
- h.querySelectorAll('tbody tr').forEach((tr,i)=>{if(['New batch','Change'].includes(r.rows[i].state))tr.cells[0].innerHTML=`<input type="checkbox" aria-label="${i+1}" value="${i}">`});
- const [all,approve,exportBtn,close]=h.querySelectorAll('button');
- all.onclick=()=>h.querySelectorAll('input').forEach(x=>x.checked=true);
- close.onclick=()=>h.replaceChildren();
- exportBtn.onclick=()=>workbook('Sial-Odoo',[columns,...rows]);
- approve.onclick=async()=>{
- const ids=[...h.querySelectorAll('input:checked')].map(x=>Number(x.value));
- if(!ids.length||!confirm(loc('Change physical stock for selected batches? ','تحديث الرصيد الفعلي للدفعات المحددة؟ ')+ids.length))return;
- try{await api('odoo/'+r.token,'POST',ids);await refresh();toast(loc('Inventory updated','تم تحديث المخزون'))}catch(e){toast(e.message)}
+ const r=await api('odoo','POST',fd);
+ if(!h.isConnected)return;
+ const ar=lang==='ar';
+ const labels=ar?['الصنف','الدفعة','الإنتاج','الانتهاء','سيال','أودو','الفرق','المحجوز','الحالة']:['Item','Batch','Mfg','Expiry','Sial','Odoo','Difference','Reserved','Status'];
+ const states={'New batch':'دفعة جديدة',Change:'تعديل',Match:'مطابق','Missing in Odoo':'غائب من أودو','Unknown item':'صنف غير معروف','Below reserved':'أقل من المحجوز','Date conflict':'تعارض التواريخ'};
+ const rows=r.rows.map((x,i)=>{
+ const ok=['New batch','Change'].includes(x.state);
+ const delta=x.qty===null?null:x.qty-(x.old??0);
+ return {i,ok,group:ok?'changes':x.state==='Match'?'match':'blocked',values:[x.item,x.batch,x.mfg,x.expiry,x.old,x.qty,delta,x.reserved,ar?states[x.state]:x.state]}
+ });
+ const eligible=rows.filter(x=>x.ok),selected=new Set();
+ const groups={changes:loc('Changes','التعديلات'),blocked:loc('Check','للمراجعة'),match:loc('Matched','المطابق'),all:loc('All','الكل')};
+ let filter=eligible.length?'changes':rows.some(x=>x.group==='blocked')?'blocked':'match',col=0,dir=1;
+ h.innerHTML=`<div class="s-banner"><strong>Odoo · Zarys</strong><span>${loc('On hand','الرصيد الفعلي')} <bdi>${fmt(r.rows.reduce((a,b)=>a+(b.qty||0),0))}</bdi></span></div>
+ <p>${loc('Physical stock across all WH locations. Reservations stay in place. Only checked changes will be applied.','الرصيد الفعلي لجميع مواقع المستودع. تبقى الحجوزات محفوظة وتعتمد التغييرات المحددة فقط.')}</p>
+ <div class="s-tools">${Object.entries(groups).map(([k,v])=>`<button data-filter="${k}">${v} · ${rows.filter(x=>k==='all'||x.group===k).length}</button>`).join('')}
+ <input type="search" placeholder="${loc('Item or batch','الصنف أو الدفعة')}"><button class="secondary" data-export>Excel</button></div>
+ <div class="o-table"></div><div class="s-tools o-foot"><strong></strong><button class="secondary" data-dismiss>${loc('Close','إغلاق')}</button><button class="primary" data-apply></button></div><p role="alert"></p>`;
+ const $=s=>h.querySelector(s),apply=$('[data-apply]'),search=$('input[type=search]');
+ const count=()=>{
+ apply.disabled=!selected.size;
+ apply.textContent=loc('Approve selected','اعتماد المحدد')+' · '+selected.size;
+ $('.o-foot strong').textContent=loc('Selected change','صافي التغيير')+'  '+fmt(eligible.reduce((a,x)=>a+(selected.has(x.i)?x.values[6]:0),0));
+ };
+ function paint(){
+ for(const btn of h.querySelectorAll('[data-filter]')){
+ btn.className=btn.dataset.filter===filter?'primary':'secondary';
+ btn.onclick=()=>{filter=btn.dataset.filter;paint()}
  }
+ const shown=rows.filter(x=>(filter==='all'||x.group===filter)&&x.values.slice(0,2).join(' ').toLowerCase().includes(search.value.trim().toLowerCase())).sort((a,b)=>dir*String(a.values[col]??'').localeCompare(String(b.values[col]??''),'en',{numeric:true}));
+ const targets=shown.filter(x=>x.ok);
+ $('.o-table').innerHTML=shown.length?releaseTable(['',...labels],shown.map(x=>['',...x.values])):'<p>'+loc('No batches found','لا توجد دفعات')+'</p>';
+ const box=(el,checked,callback,name)=>{
+ const input=document.createElement('input');input.type='checkbox';input.checked=checked;input.setAttribute('aria-label',name);input.onchange=()=>{callback(input.checked);paint()};el.replaceChildren(input)
+ };
+ const select=(x,on)=>on?selected.add(x.i):selected.delete(x.i);
+ if(targets.length)box($('th'),targets.every(x=>selected.has(x.i)),on=>targets.forEach(x=>select(x,on)),loc('Select visible changes','تحديد التعديلات الظاهرة'));
+ h.querySelectorAll('th').forEach((th,j)=>{
+ if(!j)return;
+ const b=document.createElement('button');b.textContent=labels[j-1]+(j===col+1?(dir===1?' ↑':' ↓'):'');b.onclick=()=>{dir=col===j-1?-dir:1;col=j-1;paint()};th.replaceChildren(b)
+ });
+ h.querySelectorAll('tbody tr').forEach((tr,j)=>{
+ const x=shown[j];tr.className=x.group;
+ if(x.ok)box(tr.cells[0],selected.has(x.i),on=>select(x,on),x.values.slice(0,2).join(' '));
+ if(x.values[6]>0)tr.cells[7].textContent='+'+fmt(x.values[6]);
+ });
+ count()
+ }
+ search.oninput=paint;paint();
+ if(review)host.scrollIntoView({block:'start'});
+ $('[data-export]').onclick=()=>workbook('Sial-Odoo',[labels,...rows.map(x=>x.values.map(v=>v??'—'))]);
+ $('[data-dismiss]').onclick=()=>{host.replaceChildren();if(review){host.remove();uploadCurrent=null}};
+ apply.onclick=async()=>{
+ if(!confirm(loc('Update physical stock for these batches? ','تحديث الرصيد الفعلي للدفعات المحددة؟ ')+selected.size))return;
+ apply.disabled=true;
+ try{
+ const n=await api('odoo/'+r.token,'POST',[...selected]);
+ if(review){follow.completeUpload(review);uploadCurrent=null}
+ await refresh();toast(loc('Updated batches','الدفعات المحدثة')+' · '+n)
+ }catch(e){$('[role=alert]').textContent=e.message;count()}
+ };
  }catch(e){h.textContent=e.message}
 }
 async function loadWork(){

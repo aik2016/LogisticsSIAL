@@ -111,6 +111,7 @@ async def preview_upload(request:Request,file:UploadFile=File(...), route:bool=F
         try:
             book=load_workbook(io.BytesIO(content),read_only=True,data_only=True)
             from payment_book import matches as payment_header
+            first=next(book.active.values,())
             is_payment=False
             parts=[]
             for sheet in book:
@@ -124,7 +125,8 @@ async def preview_upload(request:Request,file:UploadFile=File(...), route:bool=F
             text='\n\n'.join(parts)
         except Exception:raise HTTPException(422,'Workbook cannot be read')
         low=text.lower()
-        kind='payment' if is_payment or 'payment document' in low else 'inventory' if any(x in low for x in ('زاريس','batch','expiry','مخزون')) else 'due_region' if any(x in low for x in ('invoiced up','riyadh','الرياض')) else 'masterlist'
+        from release_ops import odoo_header
+        kind='odoo' if odoo_header(first) or 'stock.quant' in filename.lower() else 'payment' if is_payment or 'payment document' in low else 'inventory' if any(x in low for x in ('زاريس','batch','expiry','مخزون')) else 'due_region' if any(x in low for x in ('invoiced up','riyadh','الرياض')) else 'masterlist'
     else:
         from starlette.concurrency import run_in_threadpool
         from operations import email_text
@@ -144,6 +146,7 @@ async def preview_upload(request:Request,file:UploadFile=File(...), route:bool=F
             account=request.state.user
             if account["is_admin"] or "invoice_edit" in account["permissions"].split(","):
                 return {"shipment":stage_asns(documents(text),content,filename,request)}
+    if kind=='odoo':text='Odoo stock.quant'
     matches=set(re.findall(r'\b(?:300\d{7}|4[36]00\d{6})\b',text))
     with db() as c:
         duplicate=c.execute("SELECT po_id FROM upload_reviews WHERE sha256=? AND state='completed' AND deleted_at IS NULL LIMIT 1",(digest,)).fetchone()
@@ -169,6 +172,9 @@ async def preview_upload(request:Request,file:UploadFile=File(...), route:bool=F
         candidates=[dict(x) for x in c.execute('SELECT id,number,region FROM pos WHERE id IN ('+','.join('?' for _ in po_ids)+') LIMIT 12',tuple(po_ids))] if po_ids else []
         c.execute('INSERT OR IGNORE INTO upload_reviews(actor_id,filename,sha256,content,extracted,kind,po_id) VALUES(?,?,?,?,?,?,?)',(request.state.user['id'],filename,digest,content,text,kind,po_id))
         row=c.execute('SELECT * FROM upload_reviews WHERE actor_id=? AND sha256=?',(request.state.user['id'],digest)).fetchone()
+        if kind=='odoo' and row['kind']!='odoo' and row['state']!='completed':
+            c.execute("UPDATE upload_reviews SET kind='odoo',extracted=?,po_id=NULL WHERE id=?",(text,row['id']))
+            row=c.execute('SELECT * FROM upload_reviews WHERE id=?',(row['id'],)).fetchone()
         if row['deleted_at']:
             c.execute("UPDATE upload_reviews SET deleted_at=NULL,state='review',result='',filename=?,content=?,extracted=?,kind=?,po_id=? WHERE id=?",(filename,content,text,kind,po_id,row['id']))
             row=c.execute('SELECT * FROM upload_reviews WHERE id=?',(row['id'],)).fetchone()
@@ -180,6 +186,10 @@ def review_detail(review_id:int,request:Request):
     access(request)
     with db() as c:
         r=get_review(c,review_id,request.state.user)
+        if r['filename'].lower().endswith('.xlsx'):
+            from release_ops import odoo_source
+            if r['kind']=='odoo' or odoo_source(r['content']):
+                return dict(id=r['id'],filename=r['filename'],kind='odoo',state=r['state'],workbook=True)
         return {'gr':gr_preview(c,r),**{k:r[k] for k in ('id','filename','kind','po_id','extracted','state','result')}, **upload_delivery(c,r), 'comparison':__import__('full_invoice').compare_full_invoice(r['extracted']) if r['kind']=='Full invoice' else None, 'candidates':[dict(x) for x in c.execute('SELECT id,number,region FROM pos WHERE id=?',(r['po_id'],))] if r['po_id'] else []}
 
 
@@ -326,6 +336,9 @@ async def submit_workbook(review_id:int,value:WorkbookApproval,request:Request):
         row=get_review(c,review_id,request.state.user)
         if row['state']=='completed':return {'duplicate':True,'result':row['result']}
         content=row['content'];filename=row['filename']
+    from release_ops import odoo_source
+    if row['kind']=='odoo' or odoo_source(content):
+        raise HTTPException(422,'Use Compare Odoo to review physical quantities before approval')
     upload=StoredUpload(io.BytesIO(content),filename=filename)
     if value.kind=='inventory':
         try:counted=datetime.fromisoformat(value.counted_at.replace('Z','+00:00'))

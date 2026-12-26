@@ -649,8 +649,8 @@
       '<input type="file" multiple accept="'+(chosen==='payment'?'.xlsx':'.pdf,.jpg,.jpeg,.png,.xlsx,.eml')+'"  onchange="follow.read(this)" '+(busy?'disabled':'')+'></label></div>'+
       '<div class="dc-choice"><label>'+say('Document type','نوع المستند')+picker(chosen)+'</label><span>'+
       (automatic?say('Verified ASNs book automatically. Other files require review.','تُحجز إشعارات الشحن المعتمدة تلقائيًا. تُراجع بقية الملفات.'):say('Review each file and change its type before applying.','راجع كل ملف وعدّل نوعه قبل الاعتماد.'))+'</span></div>'+
-      (can('invoice_edit')?controls():esc(progress))+
-      (queue.length
+      (queue.length===1&&queue[0].type==='odoo'?'':can('invoice_edit')?controls():esc(progress))+
+      (queue.length===1&&queue[0].type==='odoo'?fileCard(queue[0],0):queue.length
         ? '<div class="asn-tools">' +
           action(t('all') + ' · ' + queue.filter(x=>!x.saved).length, 'only(false)', !exceptions ? 'selected' : '') +
           action(t('review') + ' · ' + pending, 'only(true)', exceptions ? 'selected' : '') +
@@ -676,7 +676,7 @@
     }
   };
   let chosen='', originals=new Map();
-  const books=['nup','inventory','due_region','masterlist','payment','sial_formatted'];
+  const books=['odoo','nup','inventory','due_region','masterlist','payment','sial_formatted'];
   function types(){
     return {
       '':say('Auto-detect • Mixed files','تحديد تلقائي • ملفات متنوعة'),
@@ -693,7 +693,7 @@
       'Full invoice':say('Full invoice + ASN','فاتورة كاملة مع إشعار الشحن'),
       'Odoo Invoice':say('Odoo invoice','فاتورة أودو'),
       'Rejection Form':say('Rejection form','نموذج رفض'),
-      inventory:say('Inventory report','تقرير المخزون'),due_region:say('Due and Region','الاستحقاق والمنطقة'),
+      odoo:say('Odoo stock','مخزون أودو'),inventory:say('Inventory report','تقرير المخزون'),due_region:say('Due and Region','الاستحقاق والمنطقة'),
       masterlist:say('PO masterlist','سجل أوامر الشراء'),payment:say('Payments · Excel','المدفوعات · إكسل'),
       sial_formatted:say('SIAL report','تقرير سيال'),Other:say('Other document','مستند آخر')
     };
@@ -705,6 +705,7 @@
       .map(([k,v])=>'<option value="'+k+'" '+(k===value?'selected':'')+'>'+v+'</option>').join('')+'</select>';
   }
   function fileCard(s,i){
+    if(s.type==='odoo')return '<article class="dc-file"><bdi>'+esc(s.doc.filename)+'</bdi><strong>'+say('Odoo stock','مخزون أودو')+'</strong>'+action(say('Compare','مقارنة'),'openDoc('+i+')','primary')+'</article>';
     if(s.ref&&!s.duplicate)return '<article class="dc-file"><bdi>'+esc(s.name)+'</bdi><button class="primary" onclick="'+(s.mail?'hub.mail':'hub.open')+'('+s.ref+')">'+say('Compare','مقارنة')+'</button></article>';
     if(s.error&&!s.id&&!s.doc)return '<article class="dc-file">'+esc(s.name)+' · '+esc(s.error)+'</article>';
     if(s.duplicate)return `<article class="dc-file duplicate">${esc(s.name)} · ${say('Duplicate','مكرر')} ${s.duplicatePO?orderLink(s.duplicatePO):''}</article>`;
@@ -757,7 +758,7 @@
       for(const row of records){row.name=file.name;await checkRow(row)}
       return records;
     }
-    const type=kind||(response.kind==='PO'&&user.is_admin&&/following\s+changes\s+are\s+done\s+in\s+po/i.test(response.text)?'revision':response.kind);
+    const type=response.kind==='odoo'?'odoo':kind||(response.kind==='PO'&&user.is_admin&&/following\s+changes\s+are\s+done\s+in\s+po/i.test(response.text)?'revision':response.kind);
     return [{doc:response,type:Object.hasOwn(types(),type)&&(books.includes(type)===response.workbook)?type:''}];
   }
   async function changeType(i,kind){
@@ -900,6 +901,7 @@
       busy = false;
       draw();
       loadUploadHistory();
+      if(target===queue&&target.length===1&&target[0].type==='odoo'&&document.querySelector('#upload-review'))openDoc(0);
     }
   }
   const etaFields = () =>

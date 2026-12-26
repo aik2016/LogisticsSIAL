@@ -251,7 +251,7 @@ def fields(rid:int,request:Request):
 
 
 @app.get('/api/payment-advice/reports/collections.xlsx')
-def collections_export(request:Request,po_id:int|None=None):
+def collections_export(request:Request,po_id:int|None=None,ar:bool=False):
     from openpyxl import Workbook
     from app import business_today
     from datetime import datetime
@@ -286,6 +286,8 @@ def collections_export(request:Request,po_id:int|None=None):
             for cell in col:
                 if cell.data_type=='f':cell.data_type='s'
     output=io.BytesIO()
+    from release_ops import style_export
+    style_export(book,ar)
     book.save(output)
     return Response(output.getvalue(),media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
                     headers={'Content-Disposition':'attachment; filename="collections.xlsx"'})

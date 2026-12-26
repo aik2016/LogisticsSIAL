@@ -285,7 +285,7 @@ class Task(BaseModel):
     details: str = ''
 
 
-RELEASE='20261222-review.1'
+RELEASE='20261226-ops.1'
 
 @app.get('/release')
 def release():
@@ -715,3 +715,4 @@ import studio
 import pricing
 import reconciliation
 import summaries
+import release_ops

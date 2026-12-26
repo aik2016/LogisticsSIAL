@@ -149,7 +149,7 @@ def download(file_id:int):
 
 
 @app.get('/api/problems-export')
-def export_problems():
+def export_problems(ar:bool=False):
     workbook=Workbook()
     sheet=workbook.active
     sheet.title='PO Problems'
@@ -162,6 +162,8 @@ def export_problems():
                 if isinstance(cell.value,str):
                     cell.data_type='s'
     buffer=io.BytesIO()
+    from release_ops import style_export
+    style_export(workbook,ar)
     workbook.save(buffer)
     return StreamingResponse(iter([buffer.getvalue()]),media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
                              headers={'Content-Disposition':'attachment; filename="po-problems.xlsx"'})

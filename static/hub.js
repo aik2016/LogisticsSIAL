@@ -108,9 +108,7 @@ async function run(id,scroll=true){
 function library(selected){
  const mail=view==='mail',files=lib.files.filter(x=>(x.kind==='Mail')===mail);
  const filtered=files.filter(x=>kind==='All'||x.kind===kind);
- const nav=mail?`<details class="hpanel"><summary>${t('Read Titan mail','قراءة بريد تايتن')}</summary>
- <p>${t('Read-only · Latest 100 messages in folder. Matching messages are archived for administrators. Password is never saved.','قراءة فقط لآخر ١٠٠ رسالة في المجلد. تحفظ الرسائل المطابقة للمسؤولين دون حفظ كلمة المرور.')}</p>
- <form class="hbar" id="titan" autocomplete="off"><label>${t('Account','الحساب')}<input name="address" type="email" required></label><label>${t('Password','كلمة المرور')}<input type="password" name="password" autocomplete="new-password" required></label><label>${t('Folder','المجلد')}<input name="folder" value="INBOX" required></label><label>${t('Allowed senders','المرسلون المسموحون')}<input name="senders" placeholder="@example.com" required></label><button class="primary">${t('Read','قراءة')}</button></form></details>`:
+ const nav=mail?`<form class="card hbar" id="titan"><strong>Titan</strong><span>${t('Read only · Review before applying','للقراءة فقط · راجع قبل الاعتماد')}</span><button class="primary">${t('Check mail','فحص البريد')}</button></form>`:
  `<div class="hbar">${['All','Orders','Invoices','MGR','Receipts','Accounts','Inventory'].map(k=>btn(label(k),"choose('"+k+"')",kind===k?'primary':'secondary')).join('')}${btn(t('Upload','رفع'),'upload()')}</div>`;
  root().innerHTML=nav+stats([[mail?label('Mail'):t('Reports','التقارير'),files.length],[t('Last import','آخر رفع'),files[0]?.stamp.slice(0,10)||'—'],[t('GRs awaiting submission','بانتظار الفوترة'),lib.waiting.length]])+
  '<div id="output"></div>'+section(t('Archive','الأرشيف'),`<input type="search" placeholder="${t('Search files','بحث في الملفات')}" oninput="hub.search(this)">`+
@@ -126,7 +124,7 @@ function library(selected){
   }).catch(err=>placeholder.textContent=err.message)
  }
  if(mail)document.querySelector('#titan').onsubmit=async ev=>{
-  ev.preventDefault();const f=ev.target,values=Object.fromEntries(new FormData(f));f.elements.password.value='';f.querySelector('button').disabled=true;
+  ev.preventDefault();const f=ev.target,values=Object.fromEntries(new FormData(f));f.querySelector('button').disabled=true;
   try{const r=await api('mail/sync','POST',values);toast(t('Imported ','تم استيراد ')+r.imported+' · '+label('Duplicate')+' '+r.duplicates+' · '+label('Failed')+' '+r.failed);if(view==='mail')render()}catch(ex){toast(ex.message)}finally{f.querySelector('button').disabled=false}
  };
  if(filtered.length)inspect(selected?.id||filtered[0].id,false)

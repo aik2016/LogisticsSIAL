@@ -11,7 +11,7 @@ with tempfile.TemporaryDirectory() as folder:
     import app, auth
 
     with app.db() as c:
-        c.execute("INSERT INTO users(username,password_hash,is_admin) VALUES('demo',?,1)",(auth.hash_password('example-password'),))
+        c.execute("INSERT INTO users(username,password_hash,is_admin) VALUES('admin',?,1)",(auth.hash_password('example-password'),))
         c.execute("INSERT INTO pos(number,kind,region,added_from_pdf) VALUES('4600175724','tender','Madinah',1)")
         c.execute("INSERT INTO items(code) VALUES('RIM-75')")
         c.execute("INSERT INTO po_lines(po_id,line_no,item_code,quantity,due_date) VALUES(1,'1','RIM-75',3000,'2029-01-01')")
@@ -36,7 +36,7 @@ with tempfile.TemporaryDirectory() as folder:
             page=browser.new_page()
             errors=[];page.on('pageerror',lambda e:(errors.append(str(e)),print(e)))
             page.goto(url)
-            page.fill('[name=username]','demo')
+            page.fill('[name=username]','admin')
             page.fill('[name=password]','example-password')
             page.press('[name=password]','Enter')
             page.wait_for_selector('[data-nav=imports]')
@@ -52,6 +52,7 @@ with tempfile.TemporaryDirectory() as folder:
             page.click('#wordEditor .primary')
             page.wait_for_selector('#wordEditor',state='hidden')
             page.evaluate("go('reports')")
+            page.evaluate("switchReport('deliveries')")
             page.wait_for_selector('#studioResult table')
             assert '4600175724' in page.inner_text('#studioResult')
             page.select_option('#studioFilters select[name=kind]','delivered')

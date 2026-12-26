@@ -45,7 +45,8 @@ def verify(password, stored):
 
 
 def capability(path,method):
-    if path=='/api/wording':return ''
+    if path in ('/api/wording','/api/work-files') or path.startswith('/api/work-files/'):return ''
+    if path.startswith('/api/stock-export'):return 'inventory_view'
     if path.startswith("/api/follow/stock"): return "inventory_edit"
     if path.startswith("/api/follow/"): return "invoice_edit" if method!="GET" else ""
     if path.startswith('/api/po-workflow/'): return ''
@@ -105,6 +106,16 @@ async def protect(request:Request,call_next):
         user=c.execute('''SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>? AND u.active=1''',(hashlib.sha256(token.encode()).hexdigest(),int(time.time()))).fetchone() if token else None
     if not user: return JSONResponse({'detail':'Sign in required'},status_code=401)
     request.state.user=dict(user)
+    owner = bool(user['is_admin'] and user['username']=='admin')
+    if not owner and path.startswith('/api/reference/'):
+        try: key=int(path.split('/')[3])
+        except ValueError: return JSONResponse({'detail':'Invalid reference'},status_code=400)
+        with db() as c:
+            if c.execute("SELECT 1 FROM evidence WHERE kind='Mail' AND id=?",(key,)).fetchone():
+                return JSONResponse({'detail':'Primary admin only'},status_code=403)
+    if not owner and (path.startswith(('/api/auth/users','/api/admin/','/api/mail/','/api/odoo','/api/reports/recover-prices'))
+                      or (path.startswith(('/api/wording','/api/status-options')) and request.method!='GET')):
+        return JSONResponse({'detail':'Primary admin only'},status_code=403)
     if not user['is_admin'] and user['permissions']=='ngh_reschedule':
         if not path.startswith('/api/notifications') and path not in ('/api/auth/me','/api/po-pdf/merge','/api/ngh-schedule','/api/ngh-schedule/updates') and not (path.startswith('/api/po-lines/') and path.endswith('/reschedule')):
             return JSONResponse({'detail':'NGH scheduling access only'},status_code=403)
@@ -113,6 +124,7 @@ async def protect(request:Request,call_next):
         if not allowed:return JSONResponse({'detail':'Warehouse access is limited to assigned work'},status_code=403)
     if path not in ('/api/auth/me','/api/auth/password') and not user['is_admin']:
         required=capability(path,request.method)
+        if required=='inventory_view' and 'inventory_edit' in user['permissions'].split(','):required=''
         if required=='ngh_reschedule' and 'pos_edit' in user['permissions'].split(','):required=''
         if required and required not in user['permissions'].split(','): return JSONResponse({'detail':f'Permission required: {required}'},status_code=403)
     if request.method in ('POST','PATCH','PUT','DELETE') and path!='/api/auth/login':
@@ -182,7 +194,7 @@ def logout(request:Request,response:Response):
 @app.get('/api/auth/me')
 def me(request:Request):
     u=request.state.user
-    return {'id':u['id'],'username':u['username'],'is_admin':bool(u['is_admin']),'role':u['role'],'permissions':list(PERMISSIONS) if u['is_admin'] else u['permissions'].split(',')}
+    return {'mail_ready':bool(os.getenv('TITAN_ACCOUNT') and os.getenv('TITAN_PASSWORD') and os.getenv('TITAN_SENDERS')),'id':u['id'],'username':u['username'],'is_admin':bool(u['is_admin']),'role':u['role'],'permissions':list(PERMISSIONS) if u['is_admin'] else u['permissions'].split(',')}
 
 
 class UserCreate(BaseModel):

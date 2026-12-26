@@ -1,5 +1,5 @@
 'use strict';
-const loc=(en,ar)=>bilingual(en,ar);
+const loc=(en,ar)=>{window.rememberPair?.(en,ar);return bilingual(en,ar)};
 function orderLink(id){
  const p=data.pos.find(x=>x.id===id);
  return p?`<button class="po-link" onclick="openPO(${p.id})">${esc(p.number)}</button>`:'';
@@ -155,14 +155,15 @@ reportView=function(){
  const tools=document.querySelector('.report-tools');
  if(!tools)return;
  const main=tools.closest('main'),received=tools.previousElementSibling;
- const entries=[['outstanding',loc('Outstanding','المتبقي')],['overview',loc('Overview','نظرة عامة')],['orders',loc('Orders','الأوامر')],['inventory',tr('inventory')],['payments',loc('Payments','المدفوعات')],['team',loc('Performance','الأداء')]];
+ const entries=[['outstanding',loc('Outstanding','المتبقي')],['overview',loc('Overview','نظرة عامة')],['deliveries',loc('Deliveries','التسليم')],...(can('accounting_edit')?[['weekly',loc('Weekly','الأسبوعي')]]:[]),['orders',loc('Orders','الأوامر')],['inventory',tr('inventory')],['payments',loc('Payments','المدفوعات')],['team',loc('Performance','الأداء')]];
  main.querySelector('.page-title').insertAdjacentHTML('afterend',tabs(entries,reportSection,'switchReport'));
  for(const el of main.children){
   if(el.matches('.page-title,.workspace-tabs,.op-nav'))continue;
-  let tab=el.matches('.studio,.schedule-builder')?'overview':el===received?'orders':el.matches('.daily-report')?'team':el.matches('.report-finance')?'payments':el.matches('.report-items')?'inventory':'overview';
-  el.hidden=tab!==reportSection && !(el===tools&&['inventory','orders'].includes(reportSection));
+  let tab=el.matches('.studio,.schedule-builder')?'deliveries':(el===received||el===tools)?'orders':el.matches('.daily-report')?'team':el.matches('.report-finance')?'payments':el.matches('.report-items')?'overview':'overview';
+  el.hidden=tab!==reportSection;
   if(!el.hidden&&el.matches('.report-items,.report-finance'))el.open=true;
  }
+ if(['inventory','weekly'].includes(reportSection))releaseReport(main,reportSection);
  if(reportSection==='payments'&&can('accounting_edit')){
   main.insertAdjacentHTML('beforeend','<section id="cash" class="card"></section>');ledgerPanel(main.querySelector('#cash'))
  }

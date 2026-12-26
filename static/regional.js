@@ -63,5 +63,5 @@ async function saveRemarks(e,id){
 async function assignRegional(form){
  const ids=[...form.querySelectorAll('.region-pick:checked')].map(i=>Number(i.closest('[data-po]').dataset.po));
  if(!ids.length||!form.to.value)return toast('Select orders and an assignee');
- try{await api('asn-assignments','POST',{po_ids:ids,assigned_to:form.to.value});await refresh();toast('Assignments sent')}catch(err){toast(err.message)}
+ try{await api('asn-assignments','POST',{po_ids:ids,requested_pdf:'auto',assigned_to:form.to.value});await refresh();toast('Assignments sent')}catch(err){toast(err.message)}
 }

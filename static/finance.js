@@ -46,6 +46,6 @@ async function pricesPanel(el,pid){
 const financeShell=shell;
 shell=function(content,...args){
  if(view==='open'&&selectedPO&&can('reports_view'))content+=`<details class="card" ontoggle="pricesPanel(this,${Number(selectedPO)})"><summary>${loc('PO values','قيم أمر الشراء')} · SAR</summary><section></section></details>`;
- if(view==='admin'&&user.is_admin)content=`<div class="op-actions"><button class="secondary" onclick="recoverPrices(this)">${loc('Recover PO prices','استرجاع أسعار الأوامر')}</button></div>`+content;
+ if(view==='admin'&&isOwner())content=`<div class="op-actions"><button class="secondary" onclick="recoverPrices(this)">${loc('Recover PO prices','استرجاع أسعار الأوامر')}</button></div>`+content;
  financeShell(content,...args)
 }

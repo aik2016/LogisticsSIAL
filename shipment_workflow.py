@@ -29,7 +29,9 @@ def booking_details(task_id:int,request:Request):
     from app import dashboard_data
     user=request.state.user
     with db() as c:
-        task=assignment(c,task_id,user)
+        task=dict(assignment(c,task_id,user))
+        attachment=c.execute('SELECT kind,document FROM booking_file WHERE task=?',(task_id,)).fetchone()
+        task['file']=dict(attachment) if attachment else None
         warehouse=rows(c,"SELECT username FROM users WHERE active=1 AND role='warehouse' ORDER BY username")
         booked=rows(c,'SELECT po_line_id,batch_id,quantity FROM invoice_lines WHERE invoice_id=?',(task['shipment_invoice_id'],))
         on_order=rows(c,"""SELECT il.po_line_id,SUM(il.quantity) quantity FROM invoice_lines il
@@ -66,6 +68,8 @@ def book_assignment(c,task_id,value,user):
     task=assignment(c,task_id,user)
     if task['status'] not in ('open','in_progress','returned','submitted','booked'):
         raise HTTPException(409,'This assignment cannot be booked')
+    from release_ops import require_booking_file
+    require_booking_file(c,task_id)
     has_asn=needs_asn(task)
     if has_asn and (not value.asn_number.strip() or not value.asn_date):
         raise HTTPException(400,'Enter the ASN number and date')

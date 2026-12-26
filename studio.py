@@ -25,7 +25,7 @@ def admin(request):
 @app.get('/api/wording')
 def wording(request:Request):
     with db() as c:
-        return dict(labels=dict(c.execute('SELECT * FROM wording')),history=rows(c,'SELECT * FROM wording_log ORDER BY id DESC LIMIT 300') if request.state.user['is_admin'] else [])
+        return dict(labels=dict(c.execute('SELECT * FROM wording')),history=rows(c,'SELECT * FROM wording_log ORDER BY id DESC LIMIT 300') if request.state.user['is_admin'] and request.state.user['username']=='admin' else [])
 
 @app.post('/api/wording')
 def save_words(request:Request,values:dict[str,str]):
@@ -60,6 +60,8 @@ def excel(request:Request,values:list[list[str|float|int]]):
         book.active.column_dimensions[col[0].column_letter].width=30
         for cell in col:
             if cell.data_type=='f':cell.data_type='s'
+    from release_ops import format_sheet
+    format_sheet(book.active,any(re.search('[ء-ي]',str(x.value)) for x in book.active[1]))
     out=io.BytesIO()
     book.save(out)
     return Response(out.getvalue(),media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')

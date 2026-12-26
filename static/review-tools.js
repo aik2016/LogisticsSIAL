@@ -6,6 +6,8 @@ async function workbook(name,values){
 }
 let wordingState={labels:{},history:[]},editingWords=false;
 const phrases=new Map([...Object.keys(AR).map(k=>[AR[k],EN[k]]),...Object.keys(STATUS_AR).map(k=>[STATUS_AR[k],STATUS_EN[k]])]);
+for(const [en,ar] of Object.entries(window.sialEnglish||{}))phrases.set(ar,en);
+Object.assign(window,{rememberPair:(en,ar)=>{if(en&&ar&&en!==ar)phrases.set(ar,en)}});
 const originalsText=new WeakMap();
 const priorStudioLogout=logout;
 logout=function(){editingWords=false;document.querySelector('#stopWords')?.remove();document.querySelector('#wordEditor')?.remove();wordingState={labels:{},history:[]};studioData=[];return priorStudioLogout()};
@@ -32,7 +34,7 @@ refresh=async function(){
  }
 };
 document.addEventListener('click',e=>{
- if(!editingWords||!user?.is_admin||e.target.closest('dialog,#stopWords'))return;
+ if(!editingWords||!isOwner()||e.target.closest('dialog,#stopWords'))return;
  const el=e.target.closest('button,label,th,h1,h2,h3,summary,.pill,.nav-label,small');
  if(!el)return;
  const key=[...el.childNodes,...[...el.querySelectorAll('*')].flatMap(x=>[...x.childNodes])].map(n=>originalsText.get(n)).find(Boolean);
@@ -49,7 +51,7 @@ function editWords(key=''){
  host.replaceChildren();
  for(const k of list().filter(k=>[k,phrases.get(k),draft[k]].join(' ').toLowerCase().includes(search.value.toLowerCase()))){
  const row=document.createElement('div');row.className='wordRow';
- row.innerHTML=`<label>${esc(k)}<small> ${esc(phrases.get(k)||'')}</small></label><input maxlength="500"><button>الأصل</button>`;
+ row.innerHTML=`<label><bdi dir="ltr" lang="en">${esc(phrases.get(k)||'English unavailable')}</bdi><small>${esc(k)}</small></label><input maxlength="500"><button>الأصل</button>`;
  const input=row.querySelector('input');input.value=draft[k]||k;
  const preview=document.createElement('strong');row.firstChild.append(preview);preview.textContent=input.value;input.addEventListener('input',()=>preview.textContent=input.value);
  input.oninput=()=>draft[k]=input.value;row.querySelector('button').onclick=()=>draft[k]=preview.textContent=input.value=k;host.append(row)
@@ -67,7 +69,7 @@ function editWords(key=''){
 }
 const studioShell=shell;
 shell=function(content,...args){
- if(view==='admin'&&user.is_admin)content='<div class="op-actions"><button class="primary" onclick="editWords()">إدارة الترجمة</button></div>'+content;
+ if(view==='admin'&&isOwner())content='<div class="op-actions"><button class="primary" onclick="editWords()">إدارة الترجمة</button></div>'+content;
  studioShell(content,...args)
 };
 let studioData=[],studioTable=[],studioTitle='';
@@ -87,7 +89,7 @@ function choicesReport(k,title){
 function periodStudio(p){
  const d=new Date(data.today+'T12:00Z'),end=new Date(d);
  if(p.includes('month')){d.setUTCDate(1);if(p==='lastmonth')d.setUTCMonth(d.getUTCMonth()-1);end.setTime(d.getTime());end.setUTCMonth(d.getUTCMonth()+1,0)}
- else{d.setUTCDate(d.getUTCDate()-d.getUTCDay()-(p==='lastweek'?7:0));end.setTime(d.getTime());end.setUTCDate(d.getUTCDate()+6)}
+ else{d.setUTCDate(d.getUTCDate()-(d.getUTCDay()+1)%7-(p==='lastweek'?7:0));end.setTime(d.getTime());end.setUTCDate(d.getUTCDate()+6)}
  sf.from=d.toISOString().slice(0,10);sf.to=end.toISOString().slice(0,10);reportView()
 }
 scheduleImageBuilder=function(){
@@ -128,11 +130,15 @@ paintScheduleImages=function(){
  const q=x.quantity,boxes=x.pcs_per_box?Math.ceil(q/x.pcs_per_box):null,amount=x.price==null?null:Math.round(q*x.price*100);
  if(money)ids[studioTable.length]=x.line;
  studioTable.push([x.region,x.address,x.po_number,x.date||'—',...(change?[x.source,st(x.prior),st(x.current)]:[x.item,q,...(money?[x.price??missing,amount==null?'—':amount/100]:[boxes??'—',boxes&&x.boxes_per_pallet?Math.ceil(boxes/x.boxes_per_pallet):'—'])])]);
- if(!change)for(const k of [x.region+' · '+x.item,x.region,loc('Total','الإجمالي')]){
+ if(!change)for(const k of [JSON.stringify([x.region,x.item]),JSON.stringify([x.region,'']),JSON.stringify([loc('Total','الإجمالي'),''])]){
  const t=summary.get(k)||[0,0,0];t[0]+=q;t[1]+=amount||0;if(amount==null)t[2]++;summary.set(k,t)
  }}
  const subtotal=studioTable.length;
- for(const [k,[q,a,m]] of [...summary].sort((a,b)=>a[0].localeCompare(b[0])))studioTable.push([k,'','','','',q,money&&m?missing+' '+m:'',money?a/100:'']);
+ const grand=JSON.stringify([loc('Total','الإجمالي'),'']);
+ for(const [k,[q,a,m]] of [...summary].sort(([a],[b])=>a===grand?1:b===grand?-1:a.localeCompare(b))){
+ const [region,item]=JSON.parse(k);
+ studioTable.push([region,'','','',item,q,money&&m?missing+' '+m:'',money?a/100:''])
+ }
  host.innerHTML=`<div class="op-actions"><strong>${selected.length} · ${esc(studioTitle)}</strong><button class="primary" onclick="imageStudio()">${loc('Image','صورة')}</button><button class="secondary" onclick="workbook('Report',[[studioTitle],...studioTable])">Excel</button><button class="secondary" onclick="window.print()">PDF</button></div>
  ${change?loc('Recorded changes since tracking began. Earlier history may be incomplete.','التغييرات منذ بدء التتبع. قد يكون السجل السابق ناقصاً.'):money?loc('Totals exclude unpriced lines. Select a price to verify it.','الإجماليات تستثني البنود بلا سعر. اختر السعر للتحقق منه.') :''}
  <div class="op-scroll"><table>${studioTable.map((row,i)=>'<tr class="'+(!i||i>=subtotal?'sum':'')+'">'+row.map((v,j)=>'<td>'+(ids[i]&&j===6&&user.is_admin?`<button class="secondary" onclick="priceStudio(${ids[i]})">${esc(String(v))}</button>`:esc(String(v)))+'</td>').join('')+'</tr>').join('')}</table></div>`
@@ -141,8 +147,8 @@ function imageStudio(){
  const sizes=[325,560,200,180,225,175,200,175];
  for(let i=1;i<studioTable.length;i+=70){
  const lines=[studioTable[0],...studioTable.slice(i,i+70)],c=document.createElement('canvas');c.width=sizes.reduce((a,b)=>a+b);c.height=78+lines.length*50;
- const g=c.getContext('2d');g.fillStyle='#133667';g.fillRect(0,0,c.width,c.height);g.font='bold 26px Arial';g.fillStyle='white';g.fillText(studioTitle,20,48);
- lines.forEach((row,k)=>{let x=lang==='ar'?c.width:0;const y=78+50*k;g.fillStyle=!k?'#096f83':k%2?'white':'#edf4ff';g.fillRect(0,y,c.width,50);g.font='22px Arial';g.fillStyle=k?'#183653':'white';row.forEach((v,j)=>{if(lang==='ar')x-=sizes[j];g.fillText(String(v),x+12,y+33,sizes[j]-24);if(lang!=='ar')x+=sizes[j]})});
+ const g=c.getContext('2d');g.direction=lang==='ar'?'rtl':'ltr';g.textAlign='start';g.fillStyle='#133667';g.fillRect(0,0,c.width,c.height);g.font='bold 26px Arial';g.fillStyle='white';g.fillText(studioTitle,lang==='ar'?c.width-24:24,48);
+ lines.forEach((row,k)=>{let x=lang==='ar'?c.width:0;const y=78+50*k;g.fillStyle=!k?'#096f83':k%2?'white':'#edf4ff';g.fillRect(0,y,c.width,50);g.font='22px Arial';g.fillStyle=k?'#183653':'white';row.forEach((v,j)=>{if(lang==='ar')x-=sizes[j];g.fillText(typeof v==='number'?v.toLocaleString('en-US',{maximumFractionDigits:8}):String(v),x+(lang==='ar'?sizes[j]-12:12),y+33,sizes[j]-24);if(lang!=='ar')x+=sizes[j]})});
  const a=document.createElement('a');a.download='Schedule-'+i+'.png';a.href=c.toDataURL();a.click()
  }
 }

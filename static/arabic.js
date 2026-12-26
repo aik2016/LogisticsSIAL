@@ -1,6 +1,12 @@
 /* Labels used by the older workspace panels. Never translate document contents or identifiers. */
 (() => {
   const words = {
+    'Manage your team and their access in one place.':'إدارة حسابات الفريق وصلاحياتهم',
+    'Edit access':'تعديل الصلاحيات','Reset password':'إعادة تعيين كلمة المرور','Add account':'إضافة حساب',
+    'This week':'هذا الأسبوع','Last week':'الأسبوع الماضي','This month':'هذا الشهر','Last month':'الشهر الماضي',
+    'All dates':'كل التواريخ','Pending to book':'للحجز','Overdue pending':'المتأخر','Delivery reports':'تقارير التسليم',
+    'Status changes':'تغييرات الحالة','All regions':'كل المناطق','All destinations':'كل الوجهات',
+
     'Physical pcs': 'المخزون الفعلي بالقطع',
     'Booked pcs': 'المحجوز بالقطع',
     'Free pcs': 'المتاح بالقطع',
@@ -12,7 +18,7 @@
     pcs: 'قطعة',
     Edit: 'تعديل',
     'Show details': 'عرض التفاصيل',
-    'Assignment Studio': 'استوديو المهام',
+    'Assignments': 'المهام',
     'Upload Center': 'مركز الرفع',
     Inventory: 'المخزون',
     Reports: 'التقارير',
@@ -162,6 +168,7 @@
     'GR already attached. The Upload Center will not ask for another GR.':
       'تم إرفاق GR ولن يطلب مركز الرفع نسخة أخرى.',
   };
+  window.sialEnglish=words;
   function localize(root) {
     if (lang !== 'ar' || !root.querySelectorAll || root.closest?.('.follow')) return;
     const selectors =
@@ -170,7 +177,7 @@
     if (root.matches?.(selectors)) nodes.push(root);
     for (const el of nodes) {
       if (
-        el.closest('.follow,textarea,pre,code,bdi,.source-frame,.raw-extraction textarea') ||
+        el.closest('#wordEditor,.follow,textarea,pre,code,bdi,.source-frame,.raw-extraction textarea') ||
         el.matches('option:not([value])')
       )
         continue;

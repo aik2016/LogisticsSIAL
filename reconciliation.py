@@ -52,6 +52,11 @@ def parse_book(raw):
     except Exception:raise HTTPException(422,'Invalid, empty or oversized workbook')
 
 def store(c,kind,name,raw,records,user):
+    if kind!='Mail':
+        # XLSX ZIP timestamps and author metadata change across downloads.
+        if not c.in_transaction: c.execute('BEGIN IMMEDIATE')
+        previous=c.execute('SELECT id FROM evidence WHERE kind=? AND records=? LIMIT 1',(kind,json.dumps(records))).fetchone()
+        if previous:return dict(id=previous[0],kind=kind,duplicate=True)
     key=digest(raw)
     cur=c.execute('INSERT OR IGNORE INTO evidence(kind,name,actor,digest,raw,records) VALUES(?,?,?,?,?,?)',
                   (kind,name,user,key,raw,json.dumps(records)))
@@ -63,6 +68,7 @@ def ingest(request:Request,file:UploadFile,force:bool=False):
     raw=file.file.read(16000001)
     if len(raw)>16000000:raise HTTPException(413)
     if force and file.filename.lower().endswith('.eml'):
+        if request.state.user['username']!='admin':raise HTTPException(403,'Primary admin only')
         try:kind,items='Mail',[mail_record(raw)]
         except Exception:raise HTTPException(422,'Check email format')
     else:kind,items=parse_book(raw)
@@ -80,7 +86,12 @@ def library(request:Request):
         waiting=rows(c,"""SELECT p.number po,i.number invoice,g.number gr,i.gr_at,i.value
         FROM invoices i JOIN pos p ON p.id=i.po_id LEFT JOIN gr_postings g ON g.invoice=i.id
         WHERE i.status='gr_issued' ORDER BY i.gr_at""")
-        return dict(files=files,waiting=waiting,history=rows(c,'SELECT * FROM decisions ORDER BY id DESC LIMIT 500'))
+        history=rows(c,'SELECT * FROM decisions ORDER BY id DESC LIMIT 500')
+        if request.state.user['username']!='admin':
+            mail={x['id'] for x in files if x['kind']=='Mail'}
+            files=[x for x in files if x['id'] not in mail]
+            history=[x for x in history if x['source'] not in mail]
+        return dict(files=files,waiting=waiting,history=history)
 
 def source(c,key):
     r=c.execute('SELECT * FROM evidence WHERE id=?',(key,)).fetchone()
@@ -239,7 +250,9 @@ def mail_record(raw):
 @app.post('/api/mail/sync')
 def sync(request:Request,v:dict):
     admin(request)
-    folder=v.get('folder','INBOX')
+    import os
+    v=dict(address=os.getenv('TITAN_ACCOUNT'),password=os.getenv('TITAN_PASSWORD'),senders=os.getenv('TITAN_SENDERS',''))
+    folder=os.getenv('TITAN_FOLDER','INBOX')
     senders={s.strip().lower() for s in v.get('senders','').split(',') if s.strip()}
     if any(not isinstance(v.get(field),str) or re.search(r'[\r\n]',v[field]) for field in ('address','password')):raise HTTPException(422,'Invalid credentials')
     if not senders or not re.fullmatch(r'[\w ./-]{1,100}',folder,re.ASCII):raise HTTPException(422,'Check folder and senders')
@@ -289,7 +302,7 @@ def board(request:Request,po:str=''):
          WHERE kind='Mail' AND (?='' OR json_extract(records,'$[0]."PO Number"')=?)
          AND (?<>'' OR NOT EXISTS(SELECT 1 FROM decisions WHERE source=evidence.id AND outcome NOT IN ('Later','Investigate')))
          ORDER BY id DESC""",(po,po,po))
-        return dict(waiting=waiting,mail=mail)
+        return dict(waiting=waiting,mail=mail if request.state.user['username']=='admin' else [])
 
 @app.get('/api/mail/matches')
 def mail_matches(request:Request):

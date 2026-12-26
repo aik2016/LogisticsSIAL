@@ -680,7 +680,7 @@
   function types(){
     return {
       '':say('Auto-detect • Mixed files','تحديد تلقائي • ملفات متنوعة'),
-      ...(user.is_admin?{nup:say('NUPCO report','تقرير نوبكو'),mail:say('Titan message','رسالة بريد')}:{}),
+      ...(user.is_admin?{nup:say('NUPCO report','تقرير نوبكو'),...(isOwner()?{mail:say('Titan message','رسالة بريد')}:{})}:{}),
       PO:say('New purchase order','أمر شراء جديد'),
       ...(user.is_admin?{revision:say('Revised purchase order','أمر شراء معدّل')}:{}),
       ...(can('invoice_edit')?{ASN:say('ASN • New, approved or revised','إشعار شحن • جديد أو معتمد أو معدّل')}:{}),

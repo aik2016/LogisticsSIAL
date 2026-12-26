@@ -15,7 +15,8 @@ async function openShipment(id){
     shell(`<p><button class="secondary" onclick="go('tasks')">Back</button> <button class="po-link" onclick="openPO(${t.po_id})">Full PO record</button></p>
       <p>${esc(t.address_ar||t.address||'—')}</p>
       ${t.status==='returned'?`<p class="alert">${esc(t.asn_remarks)}</p>`:''}
-      ${canEdit?`<form oninput="describeBooking(this)" onsubmit="saveShipment(event,${id})">${lines}<output class="booking-summary"></output><div class="form">${asnFields}${field('remarks','Remarks')}<button class="primary">Save booking</button></div></form>`:''}
+      ${t.file?`<div class="card s-tools"><strong>${loc('Required PDF','الملف المطلوب')} · ${esc(t.file.kind)}</strong>${t.file.document?`<a class="button secondary" href="/api/documents/${t.file.document}">${tr('download')}</a>`:`<label class="button primary">${loc('Attach PDF','إرفاق ملف')}<input hidden type="file" accept=".pdf" onchange="attachBooking(this,${id})"></label>`}</div>`:''}
+      ${canEdit?`<form oninput="describeBooking(this)" onsubmit="saveShipment(event,${id})">${lines}<output class="booking-summary"></output><div class="form">${asnFields}${field('remarks','Remarks')}<button class="primary" ${t.file&&!t.file.document?'disabled':''}>${loc('Save booking','حفظ الحجز')}</button></div></form>`:''}
       ${t.status==='booked'?`<form class="form" onsubmit="sendShipment(event,${id})">${select('warehouse_user','Warehouse',choices([['','Choose user'],...result.warehouse.map(w=>[w.username,w.username])]),'required')}<button class="primary">Send to Warehouse</button></form>`:''}`,
       'Shipment · '+t.number,st(t.status));
     const form=document.querySelector('form[oninput="describeBooking(this)"]');

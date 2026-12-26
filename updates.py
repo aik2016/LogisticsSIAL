@@ -40,7 +40,7 @@ def region_from_address(address):
 
 
 @app.get('/api/export/masterlist.xlsx')
-def export_masterlist():
+def export_masterlist(ar:bool=False):
     book=Workbook();tender=book.active;tender.title='Tender';market=book.create_sheet('Marketplace')
     header=['PO Number','Item Code','Qty','Due Date','Delivery Address','Total Value','Creation Date','Open Qty']
     for sheet in (tender,market):sheet.append(header)
@@ -50,6 +50,8 @@ def export_masterlist():
         records=rows(c,'SELECT l.id,p.number,p.kind,p.value,p.po_created_at,l.item_code,l.quantity-coalesce(l.cancelled_qty,0) quantity,l.due_date,l.address FROM pos p JOIN po_lines l ON l.po_id=p.id WHERE l.quantity>coalesce(l.cancelled_qty,0) ORDER BY p.number,l.line_no')
     for r in records:
         (market if r['kind']=='marketplace' else tender).append([r['number'],r['item_code'],r['quantity'],r['due_date'],r['address'],r['value'],r['po_created_at'],left[r['id']]])
+    from release_ops import style_export
+    style_export(book,ar)
     out=io.BytesIO();book.save(out);out.seek(0)
     return StreamingResponse(out,media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',headers={'Content-Disposition':'attachment; filename="sial-po-masterlist.xlsx"'})
 
@@ -180,6 +182,7 @@ def reset_all_pos(v:ResetConfirmation,request:Request):
             c.execute('BEGIN IMMEDIATE')
             if c.execute('SELECT 1 FROM appointment WHERE invoice IS NOT NULL UNION ALL SELECT 1 FROM receipt_note LIMIT 1').fetchone():
                 fail('PO reset would break shipment or receipt history.',409)
+            if c.execute('SELECT 1 FROM file_work LIMIT 1').fetchone():fail('PO reset would break assigned documents.',409)
             c.execute("DELETE FROM location WHERE kind='line'")
             if c.execute('SELECT 1 FROM po_problems UNION ALL SELECT 1 FROM payment_evidence LIMIT 1').fetchone():
                 fail('PO reset would break links to problem records or payment evidence.',409)
@@ -259,6 +262,7 @@ def document_access(c,document_id,request):
         return row
     if not u['is_admin'] and 'pos_edit' not in u['permissions'].split(','):
         linked=c.execute('SELECT 1 FROM tasks WHERE po_id=? AND assigned_to=? LIMIT 1',(row['po_id'],u['username'])).fetchone()
+        if not linked: linked=c.execute('SELECT 1 FROM file_work WHERE assignee=? AND po=? AND (source=? OR output=?)',(u['id'],row['po_id'],document_id,document_id)).fetchone()
         if not linked:fail('Document access denied',403)
     return row
 
@@ -1038,6 +1042,7 @@ async def seed_apply(kind:str,request:Request,file:UploadFile=File(...),fingerpr
     return {'conflicts':notices,'already_imported':False,'rows':len(records),'distinct_pos':len({r['po'] for r in records}),'backup_id':backup_id}
 
 class ASNAssignmentBatch(BaseModel):
+    requested_pdf:str=''
     po_ids:list[int]
     assigned_to:str
     due_date:date|None=None
@@ -1102,6 +1107,13 @@ def create_assignments(c,v,request):
         task_id=c.execute('''INSERT INTO tasks(title,assigned_to,po_id,due_date,status,details,created_by,task_type,invoice_number)
           VALUES(?,?,?,?,'open',?,?, 'asn_booking',?)''',('Prepare shipment',target['username'],po['id'],v.due_date.isoformat() if v.due_date else None,details,request.state.user['id'],number)).lastrowid
         c.executemany('INSERT INTO assignment_lines(task_id,po_line_id,quantity) VALUES(?,?,?)',[(task_id,line_id,qty) for line_id,qty in selected_lines])
+        if v.requested_pdf:
+            kind=v.requested_pdf
+            if kind=='auto':
+                from shipment_workflow import assignment,needs_asn
+                kind='ASN' if needs_asn(assignment(c,task_id,request.state.user)) else 'Invoice'
+            if kind not in ('ASN','Invoice'):fail('Choose ASN or Invoice')
+            c.execute('INSERT INTO booking_file(task,kind) VALUES(?,?)',(task_id,kind))
         output.append({'po_id':po['id'],'po_number':po['number'],'invoice_number':number,'task_id':task_id})
     c.execute('INSERT INTO audit(user_id,action,target) VALUES(?,?,?)',(request.state.user['id'],'assign_asn_batch',','.join(x['po_number'] for x in output)))
     return {'assignments':output}
@@ -1122,6 +1134,8 @@ def submit_asn(task_id:int,v:ASNSubmission,request:Request):
         if not task:fail('ASN task not found',404)
         if task['assigned_to']!=request.state.user['username'] and not request.state.user['is_admin']:fail('This task belongs to another user',403)
         if task['status'] not in ('open','in_progress','returned'):fail('Task cannot be submitted from this state')
+        from release_ops import require_booking_file
+        require_booking_file(c,task_id)
         po=c.execute('SELECT kind,address,address_ar FROM pos WHERE id=?',(task['po_id'],)).fetchone()
         requires_asn=po['kind']!='marketplace' or any(term in ((po['address'] or '')+' '+(po['address_ar'] or '')).lower() for term in ('nupco','نوبكو'))
         if requires_asn or v.asn_number or v.asn_date or v.asn_link:
@@ -1324,7 +1338,7 @@ def reassign_task(task_id:int, payload:dict, request:Request):
 
 
 @app.get('/api/reports/workbook.xlsx')
-def operations_workbook(region: str = ''):
+def operations_workbook(region: str = '',ar:bool=False):
     from openpyxl.chart import BarChart, DoughnutChart, Reference
     from openpyxl.styles import Font, PatternFill
     from app import reports
@@ -1384,6 +1398,8 @@ def operations_workbook(region: str = ''):
     for cell in ws['B'][1:]:
         cell.number_format = '#,##0.00'
     stream = io.BytesIO()
+    from release_ops import style_export
+    style_export(book,ar)
     book.save(stream)
     stream.seek(0)
     return StreamingResponse(stream, media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -1452,7 +1468,7 @@ def edit_remarks(po_id:int,v:EditedRemarks,request:Request):
     return {'ok':True}
 
 @app.get('/api/shortages.xlsx')
-def shortage_workbook(request:Request):
+def shortage_workbook(request:Request,ar:bool=False):
     from app import dashboard
     from openpyxl.worksheet.table import Table,TableStyleInfo
     user=request.state.user
@@ -1479,6 +1495,8 @@ def shortage_workbook(request:Request):
     for col in 'ABCDE':sheet.column_dimensions[col].width=20
     sheet.freeze_panes='C2'
     stream=io.BytesIO()
+    from release_ops import style_export
+    style_export(book,ar)
     book.save(stream)
     stream.seek(0)
     return StreamingResponse(stream,media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',headers={'Content-Disposition':'attachment; filename="Monthly-shortages.xlsx"'})

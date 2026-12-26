@@ -155,7 +155,7 @@ def tender(po_id:int,value:TenderReference,request:Request):
     return {'ok':True}
 
 @app.get('/api/reports/received.xlsx')
-def received_report(request:Request, month:str='', start:str='', end:str='', tender:str=''):
+def received_report(request:Request, month:str='', start:str='', end:str='', tender:str='',ar:bool=False):
     from datetime import date
     from app import dashboard_data
     from openpyxl import Workbook
@@ -218,5 +218,7 @@ def received_report(request:Request, month:str='', start:str='', end:str='', ten
         for column in sheet.columns:sheet.column_dimensions[column[0].column_letter].width=min(52,max(16,max(len(str(c.value or '')) for c in column)+2))
         sheet.sheet_properties.pageSetUpPr.fitToPage=True
         sheet.page_setup.orientation='landscape';sheet.page_setup.paperSize=sheet.PAPERSIZE_A4;sheet.page_setup.fitToWidth=1;sheet.page_setup.fitToHeight=0
+    from release_ops import style_export
+    style_export(book,ar,summary)
     output=io.BytesIO();book.save(output)
     return Response(output.getvalue(),media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',headers={'Content-Disposition':'attachment; filename=Sial-received-orders.xlsx'})

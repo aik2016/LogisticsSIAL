@@ -1,0 +1,106 @@
+/* Sial Medical */
+:root:not([data-theme=dark]){--brand:#076442;--sea:#007553;--primary:#086244;--ink:#102e25;--soft:#eff7f3;--surface:white;--line:#dae8e0}
+@media screen{
+:root:not([data-theme=dark]) body{background:#f2f7f5;color:#122f26}
+#app .brand-icon{background:linear-gradient(140deg,#006641 22%,#97db27);color:white;border-radius:50%;font-size:21px;font-weight:900}
+#app .brand h1,#app .page-title h2{color:var(--ink)}
+#app .page-title{margin-block:8px 18px;gap:14px;flex-wrap:wrap}
+#app .page-title h2{font-size:clamp(25px,2.3vw,38px);letter-spacing:normal}
+#app .side button{border-radius:13px;min-height:46px;font-size:15px;transition:background .18s}
+#app .side button.active,#app .side button:hover{background:#dff6d7;color:#054529}
+:root:not([data-theme=dark]) #app .side{background:#fff;border-color:#deebe4}
+#app :is(button,.button){transition:background-color .18s,box-shadow .18s,transform .18s}
+#app .primary,#app .button.primary{background:linear-gradient(120deg,#064c36,#08724a);color:white;border:0;box-shadow:0 3px 8px #03412520;min-height:42px;padding:10px 18px;border-radius:11px}
+#app .primary:hover,#app .welcome button:hover,#app .focus-cards button:hover{transform:translateY(-2px);box-shadow:0 7px 16px #003c2424}
+:root:not([data-theme=dark]) #app :is(.secondary,.op-nav button){background:#eff7f3;border-color:#d4e7dc;color:#154333}
+:root:not([data-theme=dark]) #app :is(.po-link,.lp-item strong,.lp-stats strong){color:#096142}
+#app .main :is(.card,.hpanel,.s-panel){border-radius:17px;box-shadow:0 4px 14px #07382708}
+#app .lp progress{accent-color:#379849}
+#app .lp progress::-webkit-progress-value{background:#228351}
+#app .trust{margin-bottom:18px;display:flex;gap:10px;align-items:center}
+#app .trust input{width:auto}
+#app .login.entrance{margin:0;padding:5vh 6%;box-sizing:border-box;width:100%;max-width:none;min-height:100dvh;display:flex;flex-direction:column;justify-content:center;align-items:flex-end;background:var(--surface);position:relative;gap:22px;direction:ltr}
+.entrance:before{content:"";position:absolute;inset:0 46% 0 0;background:#06352d url("/static/sial-house.png") 75% center/cover}
+#app .entrance :is(.brand,.card){width:min(37%,460px);margin:0!important;padding:0;border:none;background:none;box-shadow:none}
+[dir=rtl] #app .entrance .card{direction:rtl}
+#app .entrance .brand{display:flex;gap:10px;align-items:center}
+#app .entrance .brand button{margin-left:auto}
+#app .entrance .brand h1{font-size:24px;display:block}
+#app .entrance .brand-icon{width:46px;height:46px}
+#app .entrance h3{font-size:clamp(32px,3.2vw,53px);margin:0;line-height:1.25}
+#app .entrance p{margin:8px 0 24px;font-size:17px}
+#app .entrance form{display:grid;gap:20px;grid-template-columns:1fr}
+#app .entrance label{font-size:15px}
+#app .entrance input,#app .entrance .primary{height:54px;width:100%;font-size:17px;margin:5px 0 0}
+#app .entrance .card>p:last-child{text-align:center;margin:14px 0}
+#app .entrance .card .secondary{border:0;background:none;color:var(--sea)}
+.password-wrap{position:relative}
+#app .password-wrap input{padding-left:48px}
+#app .password-wrap button{position:absolute;left:4px;top:10px;height:44px;width:42px;background:none;border:0;color:var(--ink);padding:10px}
+body:has(.entrance) .release-info{display:none}
+#app .welcome{position:relative;isolation:isolate;overflow:hidden;border-radius:22px;padding:clamp(23px,3vw,48px);background:#033c2a;color:white}
+.welcome:before{content:"";position:absolute;inset:0 0 0 28%;background:linear-gradient(90deg,#033c2a 0%,#033c2ab0 25%,transparent 70%),url("/static/sial-house.png") center 47%/cover;z-index:-1}
+[dir=rtl] .welcome:before{inset:0 28% 0 0;background-image:linear-gradient(270deg,#033c2a,#033c2a99 27%,transparent 70%),url("/static/sial-house.png")}
+#app .welcome h2{font-size:clamp(30px,3.3vw,54px);font-weight:800;margin:0;line-height:1.2;color:white;overflow-wrap:anywhere;text-shadow:0 2px 8px #03140b66}
+#app .welcome p{font-size:18px;margin:9px 0 26px;color:#fff}
+.welcome>div,.proof{display:flex;align-items:center;flex-wrap:wrap;gap:14px}
+#app .welcome button{display:flex;align-items:center;justify-content:center;gap:11px;min-height:60px;padding:13px 24px;font-size:clamp(17px,1.4vw,22px);background:#b5f64d;color:#082d16;border:none;border-radius:14px;font-weight:800}
+#app .welcome .glass{background:#063727bf;border:2px solid white;color:white}
+#app .focus-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(20%,210px),1fr));gap:16px;margin:18px 0}
+#app .focus-cards button{position:relative;display:flex;flex-direction:column;align-items:start;justify-content:center;text-align:start;gap:12px;min-height:clamp(155px,14vw,220px);border-radius:20px;padding:clamp(15px,1.6vw,28px);border:none;background:linear-gradient(120deg,#023c25,#096043);color:white;white-space:normal;overflow:hidden}
+#app .focus-cards button:nth-child(2){background:#ffded3;color:#8b2317}
+#app .focus-cards button:nth-child(3){background:#e8dffd;color:#432173}
+#app .focus-cards button:nth-child(4){background:#cef6d9;color:#08452a}
+.focus-cards strong{font-size:clamp(44px,5vw,82px);line-height:1;letter-spacing:-.04em}
+.focus-cards span{font-size:clamp(17px,1.45vw,24px);line-height:1.2;font-weight:800;max-width:76%}
+#app .focus-cards svg{position:absolute;inset-inline-end:5%;bottom:10%;width:23%;height:auto;opacity:.46;stroke-width:1.5}
+.focus-cards button:after{content:"↗";position:absolute;inset-inline-end:15px;top:13px;border-radius:50%;background:#fff;color:#123b29;width:30px;text-align:center;line-height:30px;font-size:20px}
+.proof{padding:10px;border-top:1px solid var(--line)}
+.proof b{margin-inline-start:auto;color:var(--sea)}
+#proof-list,#live-priorities,.shortage-strip{scroll-margin-top:88px;margin-block:14px}
+#app .week-tools .s-tools{margin-block:14px;display:flex;align-items:end;gap:10px;flex-wrap:wrap}
+.week-tools .s-tools :is(input,select){width:auto;max-width:100%}
+#w-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:10px;margin:16px 0}
+#w-options>div{background:var(--soft);padding:14px;border-radius:12px;max-height:260px;overflow:auto}
+#w-options label{display:flex;gap:9px;align-items:center;margin:6px 0}
+#w-options input{width:18px;height:18px;flex:none;accent-color:#086244}
+#w-options summary{color:var(--sea);font-size:14px}
+.weekly-paper article{margin:20px auto;max-width:930px;padding:clamp(16px,3vw,48px);box-shadow:0 5px 22px #10293614}
+@media(max-width:850px){
+#app .focus-cards{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+#app .login.entrance{align-items:center;padding:29vh 6% 5vh}
+.entrance:before{inset:0 0 74%;background-position:center 43%}
+#app .entrance :is(.brand,.card){width:min(100%,450px)}
+#app .welcome button{flex:1;min-height:50px;padding:10px;white-space:nowrap}
+.welcome:before{opacity:.55}
+}
+@media(prefers-reduced-motion:reduce){#app button{transition:none!important;transform:none!important}}
+}
+#s-report .weekly-paper article{color:#112745;background:white}
+.weekly-paper header,.weekly-paper h3{display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap}
+.weekly-paper header{color:#006950;font-size:14px;font-weight:800;letter-spacing:.05em;padding-bottom:12px;border-bottom:2px solid #11765d}
+#s-report .weekly-paper h2{font-size:30px;color:#102846;margin:20px 0}
+#s-report .weekly-paper h3{font-size:18px;color:#102846;margin:22px 0 8px}
+.weekly-paper h3 bdi{color:#007560;font-size:15px}
+.w-totals{display:flex;justify-content:space-around;background:#102d50;color:white;gap:10px;padding:16px}
+.w-totals strong{display:block;font-size:20px;margin-top:6px}
+#s-report .weekly-paper :is(td,th){background:white;color:#112745;border-bottom:1px solid #dce6ef;white-space:normal;overflow-wrap:anywhere;text-align:start;font-variant-numeric:tabular-nums}
+#s-report .weekly-paper th{background:#dfedf6;font-weight:750;position:static}
+#s-report .weekly-paper .s-grid{max-height:none}
+.item-sums{background:#cef2e8;padding:10px;font-weight:bold}
+@media print{
+body #s-report .week-tools{display:none!important}
+.weekly-paper article+article{break-before:page}
+#s-report .weekly-paper table{width:100%;min-width:0;table-layout:auto}
+.weekly-paper thead{display:table-header-group}
+.weekly-paper header,.weekly-paper h2,.weekly-paper h3{break-after:avoid}
+.w-totals{break-inside:avoid}
+}
+.name-row{display:flex;align-items:end;gap:6px}
+.name-row input{min-width:0}
+#app .name-row select.pick-user{width:46px;flex:none;height:54px;color:transparent;cursor:pointer;background:#eff7f3 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20'%3E%3Cpath d='M4 7l6 6 6-6' fill='none' stroke='%23035738' stroke-width='2'/%3E%3C/svg%3E") center no-repeat;appearance:none}
+.pick-user option{color:#173928;background:white}
+#app .entrance .card{min-width:0}
+#app .entrance form label{min-width:0}
+
+@media print{body:has(#s-report) #s-report .weekly-paper article{width:100%;margin:0;padding:0}}

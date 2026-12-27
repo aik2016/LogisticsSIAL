@@ -17,22 +17,102 @@ function releaseReport(main,k){
  `<input type="search" placeholder="${loc('Item or batch','الصنف أو الدفعة')}">`+releaseTable([tr('item'),loc('Batch','الدفعة'),loc('Manufactured','الإنتاج'),loc('Expiry','الصلاحية'),loc('On hand','الفعلي'),loc('Booked','المحجوز'),loc('Available','المتاح')],rows));
  host.querySelector('input').oninput=e=>host.querySelectorAll('tbody tr').forEach(r=>r.hidden=!r.textContent.toLowerCase().includes(e.target.value.trim().toLowerCase()))
 }
-async function drawWeek(week='',live=false){
- const host=document.querySelector('#s-report');if(!host)return;
- const q=new URLSearchParams({ar:lang==='ar',live});if(week)q.set('week',week);
- host.innerHTML='<progress></progress>';
- try{
- const r=await api('reports/weekly?'+q);
- q.set('week',r.start);
- const tabs=Object.entries(r.tables);
- host.innerHTML=releasePanel(loc('Weekly operations','العمليات الأسبوعية'),
- `<input type="date" value="${r.start}" onchange="drawWeek(this.value)"><select onchange="drawWeek(this.value)"><option value="">${loc('Archive','الأرشيف')}</option>${r.archive.map(w=>'<option>'+w+'</option>').join('')}</select><button class="secondary" onclick="drawWeek('${r.start}',true)">${loc('Recalculate','إعادة الحساب')}</button><a class="button secondary" href="/api/reports/weekly.xlsx?${q}">Excel</a><button class="primary" onclick="window.print()">PDF</button>`,
- `<div class="s-banner"><strong>SIAL MEDICAL</strong><bdi>${r.start} — ${r.end}</bdi><span>${r.saved?loc('Archived','مؤرشف'):loc('Live','مباشر')}</span></div>
- <div class="s-kpis">${tabs[0][1].slice(1).map(([k,v])=>`<div><span>${esc(k)}</span><strong>${v.toLocaleString('en-US',{minimumFractionDigits:/SAR|ريال/.test(k)?2:0})}</strong></div>`).join('')}</div>
- <p>${loc('Saudi time · Delivery date, GR posting date and PO issue date. Missing prices are excluded from value.','بتوقيت السعودية · تاريخ التسليم وقيد الاستلام وإصدار الأمر. القيم لا تشمل الأسعار المفقودة.')}</p>`+
- tabs.slice(1).map(([title,[head,...rows]])=>'<h3>'+esc(title)+'</h3>'+releaseTable(head,rows)).join(''))
- }catch(e){host.textContent=e.message}
+'use strict';
+function weekModel(r){
+ const groups=[
+  ['del',loc('Deliveries','التسليمات'),[tr('po'),tr('item'),loc('Qty','الكمية'),loc('Unit SAR','سعر الوحدة'),loc('Value SAR','القيمة بالريال')],r.deliveries,x=>[x.po,x.item,x.qty,x.price,x.amount]],
+  ['orders',loc('New purchase orders','أوامر الشراء الجديدة'),[tr('po'),loc('Destination','الوجهة'),loc('Items and quantities','الأصناف والكميات'),loc('Value SAR','القيمة بالريال')],r.orders,x=>[x.po,x.address||x.region,r.details.filter(d=>d.po===x.po).map(d=>d.item+' × '+fmt(d.qty)).join(' · '),x.value]],
+  ['gr',loc('Goods receipts','إشعارات الاستلام'),['GR',tr('po'),loc('Invoice','الفاتورة'),loc('Date','التاريخ')],r.receipts,x=>[x.gr,x.po,x.invoice,x.day]],
+  ['proof',loc('Receiving documents','مستندات الاستلام'),[tr('po'),loc('Destination','الوجهة'),loc('Required','المطلوب')],missingProof(),x=>[x.number,x.destination,x.kind]],
+  ['issues',loc('Unresolved problems','المشكلات المفتوحة'),[tr('po'),loc('Problem','المشكلة'),tr('status')],can('issue_edit')?problemData.problems.filter(p=>p.status!=='resolved'):[],x=>[x.po_number,x.remarks,problemLabel('status',x.status)]],
+  ['stock',loc('Warehouse shortages','نقص المستودع'),[tr('item'),loc('Shortfall','العجز'),loc('Expected','التوريد المتوقع')],[],x=>x],
+  ['notes',loc('Management notes','ملاحظات الإدارة'),[loc('Notes','ملاحظات')],[],x=>x]
+ ];
+ return groups.map(([id,title,head,rows,cells])=>({id,title,head,rows,cells,omit:new Set()}));
 }
+function weekPrint(r,groups,hidden){
+ const amount=v=>Number(v).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+ const selected=g=>hidden.has(g.id)?[]:g.rows.filter((x,i)=>!g.omit.has(i));
+ const dataRows=groups.map(selected);
+ const [del,orders,gr]=dataRows;
+ const sum=(rows,key)=>rows.reduce((s,x)=>s+Number(x[key]||0),0);
+ const value=(rows,k)=>'SAR '+amount(sum(rows,k))+(rows.some(x=>x[k]==null||x[k]==='')?' · '+loc('Missing prices excluded','لا يشمل الأسعار المفقودة'):'');
+ const kpis=[];
+ if(orders.length)kpis.push([loc('New POs','أوامر جديدة'),orders.length]);
+ if(del.length)kpis.push([loc('Delivered value','قيمة التسليمات'),value(del,'amount')]);
+ if(gr.length)kpis.push([loc('GRs issued','إشعارات صادرة'),gr.length]);
+ const render=(g,i)=>{
+  const rows=dataRows[i];if(!rows.length)return '';
+  let total='',footer='';
+  if(i===0)total=fmt(sum(rows,'qty'))+' '+loc('pcs','قطعة')+' · '+value(rows,'amount');
+  if(i===1){
+   total=value(rows,'value');
+   const ids=new Set(rows.map(x=>x.po)),items=new Map();
+   for(const d of r.details)if(ids.has(d.po))items.set(d.item,(items.get(d.item)||0)+Number(d.qty));
+   footer=[...items].map(([sku,n])=>esc(sku)+' × '+fmt(n)).join(' &nbsp; · &nbsp; ');
+  }
+  const body=rows.map(x=>g.cells(x).map((v,j)=>{
+   if(v==null||v==='')return '';
+   if((i===0&&j===4)||(i===1&&j===3))return amount(v);
+   return v;
+  }));
+  const cols=g.head.map((_,j)=>j).filter(j=>body.some(row=>row[j]!==''));
+  return '<section><h3>'+esc(g.title)+' <bdi>'+esc(total||rows.length)+'</bdi></h3>'+releaseTable(cols.map(j=>g.head[j]),body.map(row=>cols.map(j=>row[j])))+(footer?'<div class="item-sums">'+footer+'</div>':'')+'</section>';
+ };
+ const tables=groups.map(render);
+ const page=(title,date,body)=>'<article><header><b>SIAL MEDICAL</b><bdi>'+esc(date)+'</bdi></header><h2>'+title+'</h2>'+body+'</article>';
+ const summary=!hidden.has('summary')&&kpis.length?'<div class="w-totals">'+kpis.map(([k,v])=>'<div>'+esc(k)+'<strong>'+esc(v)+'</strong></div>').join('')+'</div>':'';
+ const activity=tables.slice(0,3).join(''),actions=tables.slice(3).join('');
+ return (activity?page(loc('Weekly performance','الأداء الأسبوعي'),r.start+' — '+r.end,summary+activity):'')+
+ (actions?page(loc('Open actions','المتابعة'),loc('As of ','حتى ')+data.today,actions):'');
+}
+async function drawWeek(week='',live=false,rolling=false){
+ const host=document.querySelector('#s-report');if(!host)return;
+ const q=new URLSearchParams({ar:lang==='ar',live,rolling});if(week)q.set('week',week);
+ const wait=document.createElement('progress');host.replaceChildren(wait);
+ try{
+  const r=await api('reports/weekly?'+q);if(!wait.isConnected)return;
+  const groups=weekModel(r),key='sial-week-options:'+user.username;
+  let hidden=new Set();
+  try{hidden=new Set(JSON.parse(localStorage.getItem(key)||'[]'))}catch{}
+  host.innerHTML=`<div class="s-panel week-tools"><h3>${loc('Weekly report','التقرير الأسبوعي')}</h3>
+  <div class="s-tools"><label>${loc('Week starting','بداية الأسبوع')}<input type="date" value="${esc(r.start)}" onchange="drawWeek(this.value,true,true)"></label>
+  <button class="secondary" id="last-seven">${loc('Last 7 days','آخر ٧ أيام')}</button>
+  <select aria-label="${loc('Archive','الأرشيف')}" onchange="drawWeek(this.value)"><option value="">${loc('Archive','الأرشيف')}</option>${r.archive.map(w=>'<option>'+esc(w)+'</option>').join('')}</select>
+  <button class="secondary" onclick="drawWeek('${r.start}',true,true)">${loc('Recalculate','إعادة الحساب')}</button>
+  <a class="button secondary" href="/api/reports/weekly.xlsx?week=${r.start}&live=${live}&ar=${lang==='ar'}&rolling=${rolling}">${loc('Full Excel','إكسل كامل')}</a>
+  <button class="primary" id="print-week" onclick="window.print()">${loc('Print PDF','طباعة PDF')}</button></div>
+  <p>${r.saved?loc('Archived activity','نشاط مؤرشف'):loc('Live activity','نشاط مباشر')} · ${loc('Open actions reflect today. Selections affect the PDF only.','المتابعة حسب وضع اليوم. التحديد لملف PDF فقط.')}</p>
+  <details open><summary>${loc('Customize PDF','تخصيص التقرير')}</summary><div id="w-options"></div>
+  <form class="s-tools" id="w-stock"><input required name="sku" placeholder="${tr('item')}"><input name="qty" type="number" min="1" required placeholder="${loc('Shortfall','العجز')}"><label>${loc('Expected','الموعد المتوقع')}<input type="date" name="eta"></label><button class="secondary">${loc('Add shortage','إضافة عجز')}</button></form>
+  <form class="s-tools" id="w-notes"><input name="note" required placeholder="${loc('Management note','ملاحظة للإدارة')}"><button class="secondary">${loc('Add note','إضافة ملاحظة')}</button></form>
+  <button class="secondary" id="w-save">${loc('Save section preferences','حفظ تفضيلات الأقسام')}</button></details></div><div class="weekly-paper"></div>`;
+  const get=s=>host.querySelector(s);
+  get('#last-seven').onclick=()=>drawWeek(new Date(Date.parse(data.today)-6*86400000).toISOString().slice(0,10),true,true);
+  const preview=()=>{
+   const html=weekPrint(r,groups,hidden);get('.weekly-paper').innerHTML=html;
+   get('#print-week').disabled=!html;
+  };
+  function paint(){
+   const list=get('#w-options');
+   list.innerHTML=[{id:'summary',title:loc('Summary','الملخص'),rows:[]},...groups].map(g=>
+    '<div><label><input type="checkbox" data-group="'+g.id+'" '+(hidden.has(g.id)?'':'checked')+'>'+esc(g.title)+'</label>'+
+    (g.rows.length?'<details><summary>'+loc('Select rows','تحديد الصفوف')+' · '+g.rows.length+'</summary>'+g.rows.map((x,i)=>'<label><input type="checkbox" data-item="'+g.id+'" value="'+i+'" '+(g.omit.has(i)?'':'checked')+'><bdi>'+esc(g.cells(x).filter(Boolean).join(' · '))+'</bdi></label>').join('')+'</details>':'')+'</div>').join('');
+   list.onchange=e=>{
+    const box=e.target,id=box.dataset.group;
+    const set=id?hidden:groups.find(g=>g.id===box.dataset.item).omit;
+    set[box.checked?'delete':'add'](id||Number(box.value));preview();
+   };
+   preview();
+  }
+  function add(id,row){groups.find(g=>g.id===id).rows.push(row);hidden.delete(id);paint()}
+  get('#w-stock').onsubmit=e=>{e.preventDefault();const f=e.target;if(f.sku.value.trim())add('stock',[f.sku.value.trim(),Number(f.qty.value),f.eta.value]);f.reset()};
+  get('#w-notes').onsubmit=e=>{e.preventDefault();const f=e.target;if(f.note.value.trim())add('notes',[f.note.value.trim()]);f.reset()};
+  get('#w-save').onclick=()=>{localStorage.setItem(key,JSON.stringify([...hidden]));toast(loc('Preferences saved','تم حفظ التفضيلات'))};
+  paint();
+ }catch(e){host.textContent=e.message}
+};
+
 const releaseShell=shell;
 shell=function(content,...args){
  if(view==='inventory')content=releasePanel(loc('Physical stock','الرصيد الفعلي'),stockLink()+(isOwner()?`<label class="button primary">${loc('Compare Odoo','مقارنة أودو')}<input type="file" hidden accept=".xlsx" onchange="compareOdoo(this)"></label>`:''),'<div id="s-compare"></div>')+content;

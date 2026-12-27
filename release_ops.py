@@ -249,9 +249,10 @@ async def stop_archive():
     app.state.week_job.cancel()
 
 @app.get('/api/reports/weekly')
-def weekly_report(request:Request,week:date|None=None,live:bool=False,ar:bool=False):
+def weekly_report(request:Request,week:date|None=None,live:bool=False,ar:bool=False,rolling:bool=False):
     if not financial(request): raise HTTPException(403,'Financial access required')
-    start=saturday(week) if week else saturday(saudi_today())-timedelta(days=7)
+    start=(week if rolling else saturday(week)) if week else saturday(saudi_today())-timedelta(days=7)
+    live=live or rolling
     with db() as c:
         c.execute('BEGIN')
         saved=c.execute('SELECT * FROM weekly_archive WHERE week=?',(str(start),)).fetchone()
@@ -260,8 +261,8 @@ def weekly_report(request:Request,week:date|None=None,live:bool=False,ar:bool=Fa
                     archive=[r[0] for r in c.execute('SELECT week FROM weekly_archive ORDER BY week DESC')])
 
 @app.get('/api/reports/weekly.xlsx')
-def weekly_excel(request:Request,week:date|None=None,live:bool=False,ar:bool=False):
-    r=weekly_report(request,week,live)
+def weekly_excel(request:Request,week:date|None=None,live:bool=False,ar:bool=False,rolling:bool=False):
+    r=weekly_report(request,week,live,rolling=rolling)
     if r['saved']:
         with db() as c:
             book=c.execute('SELECT en,ar FROM weekly_books WHERE week=?',(r['start'],)).fetchone()

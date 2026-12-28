@@ -257,7 +257,8 @@ def weekly_report(request:Request,week:date|None=None,live:bool=False,ar:bool=Fa
         c.execute('BEGIN')
         saved=c.execute('SELECT * FROM weekly_archive WHERE week=?',(str(start),)).fetchone()
         report=json.loads(saved['content']) if saved and not live else weekly(c,start)
-        return dict(**report,tables=weekly_tables(report,ar),saved=saved['created'] if saved and not live else None,
+        from team_log import activity
+        return dict(**report,activity=activity(c,start,request.state.user),tables=weekly_tables(report,ar),saved=saved['created'] if saved and not live else None,
                     archive=[r[0] for r in c.execute('SELECT week FROM weekly_archive ORDER BY week DESC')])
 
 @app.get('/api/reports/weekly.xlsx')

@@ -1,11 +1,12 @@
 'use strict';
-Object.assign(EN,{nup:'NUPCO Reports',mail:'Email Center',runs:'Upload reports',outstanding:'Outstanding quantities'});
-Object.assign(AR,{nup:'تقارير نوبكو',mail:'مركز البريد',runs:'تقارير الرفع',outstanding:'الكميات المتبقية'});
+Object.assign(EN,{nup:'NUPCO Uploads',mail:'Email Center',runs:'Upload reports',outstanding:'Outstanding quantities'});
+Object.assign(AR,{nup:'ملفات نوبكو',mail:'مركز البريد',runs:'تقارير الرفع',outstanding:'الكميات المتبقية'});
 Object.assign(NAV_ICONS,{nup:'files',mail:'mail'});
 const hub=(()=>{
 const t=loc, e=x=>esc(String(x??'')), num=x=>Number(x).toLocaleString('en-US',{maximumFractionDigits:4});
 const arabic={Orders:'الأوامر',Invoices:'الفواتير',Receipts:'الاستلام',Inventory:'المخزون',Accounts:'كشف الحساب',MGR:'تفاصيل الفوترة',Mail:'البريد',All:'الكل',Ready:'جاهز',Review:'مراجعة',Reference:'مرجع',Match:'مطابق',Difference:'فرق',Recorded:'مسجل','Missing line':'بند غير موجود',Changed:'تغير',New:'جديد',Same:'ثابت',Baseline:'أول تقرير',Ambiguous:'غير واضح',Approve:'اعتماد',Reject:'رفض',Later:'لاحقًا',Investigate:'تحقيق',Ignore:'تجاهل',Verified:'تم التحقق',PO:'أمر الشراء',Region:'المنطقة',Destination:'الوجهة',Line:'البند',SKU:'الصنف',Due:'الاستحقاق',Outstanding:'المتبقي',Ordered:'المطلوب',Reserved:'المحجوز',Price:'السعر',Amount:'القيمة',Available:'المتوفر',Incoming:'الوارد',Shortage:'العجز',Event:'العملية',Change:'التغيير',Before:'السابق',After:'الحالي',Invoice:'الفاتورة',Quantity:'الكمية',Batch:'الدفعة',Expiry:'الصلاحية',Delivery:'التسليم',Boxes:'الكراتين',Pallets:'الطبليات',Mfg:'الإنتاج',Posting:'القيد',Applied:'الكمية المسجلة',Balance:'قيمة المتبقي',File:'الملف',State:'الحالة',Reason:'السبب',Approved:'معتمد',Failed:'تعذر التنفيذ',Duplicate:'مكرر',Evidence:'إثبات فقط',Revision:'تعديل',Payment:'دفعة',Actor:'المستخدم',Time:'الوقت',Source:'المصدر',Decision:'القرار',Pending:'معلق',Previous:'السابق',Current:'الحالي',Details:'التفاصيل',Note:'ملاحظة',Submitted:'تم التقديم',Rejected:'مرفوض',Subject:'الموضوع',Sender:'المرسل',Suggestion:'الإجراء المقترح',Body:'النص',Date:'التاريخ',Attachments:'المرفقات',Count:'العدد',Status:'الحالة',Value:'القيمة',Total:'المجموع',Day:'اليوم'};
-const label=x=>lang==='ar'&&Object.hasOwn(arabic,x)?arabic[x]:x;
+Object.assign(arabic,{'Missing PO':'أمر غير موجود','Completed':'مكتمل','Rejected by SAP':'مرفوض في ساب','Invalid quantity':'كمية غير صالحة','Closed in Sial':'مغلق في سيال','Below reserved quantity':'أقل من المحجوز','Split schedule':'عدة مواعيد تسليم','Check single unit':'تحقق من الكمية المفردة','Duplicate SAP line':'بند مكرر في ساب','Incomplete reference':'مرجع ناقص','Needs attention':'يتطلب المتابعة'});
+const label=x=>x==='MGR'?t('Invoice details','تفاصيل الفوترة'):lang==='ar'&&Object.hasOwn(arabic,x)?arabic[x]:x;
 let sheets=[],lib,items=[],key=0,kind='All',filter='All',lines=[],focusId=0;
 const root=()=>document.getElementById('hub');
 const btn=(title,fn,cls='secondary')=>`<button type="button" class="${cls}" onclick="hub.${e(fn)}">${e(title)}</button>`;
@@ -107,14 +108,14 @@ async function run(id,scroll=true){
 }
 function library(selected){
  const mail=view==='mail',files=lib.files.filter(x=>(x.kind==='Mail')===mail);
- const filtered=files.filter(x=>kind==='All'||x.kind===kind);
+ const filtered=files.filter(x=>kind==='All'||x.kind===kind||kind==='Invoices'&&x.kind==='MGR');
  const nav=mail?`<form class="card hbar" id="titan"><strong>Titan</strong><span>${t('Read only · Review before applying','للقراءة فقط · راجع قبل الاعتماد')}</span><button class="primary">${t('Check mail','فحص البريد')}</button></form>`:
- `<div class="hbar">${['All','Orders','Invoices','MGR','Receipts','Accounts','Inventory'].map(k=>btn(label(k),"choose('"+k+"')",kind===k?'primary':'secondary')).join('')}${btn(t('Upload','رفع'),'upload()')}</div>`;
- root().innerHTML=nav+stats([[mail?label('Mail'):t('Reports','التقارير'),files.length],[t('Last import','آخر رفع'),files[0]?.stamp.slice(0,10)||'—'],[t('GRs awaiting submission','بانتظار الفوترة'),lib.waiting.length]])+
+ `<div class="hbar">${['All','Orders','Invoices','Receipts','Accounts','Inventory'].map(k=>btn(label(k),"choose('"+k+"')",kind===k?'primary':'secondary')).join('')}${btn(t('Upload','رفع'),'upload()')}</div>`;
+ root().innerHTML=nav+stats([[mail?label('Mail'):t('Reports','التقارير'),filtered.length],[t('Last import','آخر رفع'),filtered[0]?.stamp.slice(0,10)||'—'],[t('GRs awaiting submission','بانتظار الفوترة'),lib.waiting.length]])+
  '<div id="output"></div>'+section(t('Archive','الأرشيف'),`<input type="search" placeholder="${t('Search files','بحث في الملفات')}" oninput="hub.search(this)">`+
  table(['Source','File','Count','Time',''],filtered.map(x=>[cell(label(x.kind)),cell(x.name),x.n,cell(x.stamp+' UTC'),`<div class="hbar"><a href="/api/reference/${x.id}/file">${t('Original','الأصل')}</a>${btn(t('Review','مراجعة'),'inspect('+x.id+')')}</div>`])))+
  '<details class="hpanel"><summary>'+t('Decision history','سجل القرارات')+'</summary>'+table(['Source','#','Decision','Note','Actor','Time'],lib.history.map(x=>[x.source,x.idx+1,label(x.outcome),x.note,x.actor,x.stamp].map(cell)))+'</details>';
- if(!filtered.length)sheets=[];
+ if(!filtered.length){key=0;sheets=[]}
  if(mail){
   const placeholder=document.createElement('div');root().prepend(placeholder);
   api('mail/matches').then(list=>{
@@ -127,7 +128,7 @@ function library(selected){
   ev.preventDefault();const f=ev.target,values=Object.fromEntries(new FormData(f));f.querySelector('button').disabled=true;
   try{const r=await api('mail/sync','POST',values);toast(t('Imported ','تم استيراد ')+r.imported+' · '+label('Duplicate')+' '+r.duplicates+' · '+label('Failed')+' '+r.failed);if(view==='mail')render()}catch(ex){toast(ex.message)}finally{f.querySelector('button').disabled=false}
  };
- if(filtered.length)inspect(selected?.id||filtered[0].id,false)
+ if(filtered.length)inspect(selected?.id||filtered[0].id,false).catch(err=>toast(err.message))
 }
 let last,shown=[],matches=[],limit=80;
 async function inspect(id,scroll=true){
@@ -136,13 +137,52 @@ async function inspect(id,scroll=true){
  limit=80;last=r;items=r.items;filter='All';
  const file=lib.files.find(x=>x.id===id);
  const host=document.querySelector('#output');
+ if(file.kind==='Orders'){
+  const states=[...new Set(items.map(x=>x.state))];
+  host.innerHTML=section(file.name,`<p>${t('Compare remaining pieces by PO line. Only “Use SAP quantity” changes stock demand.','قارن المتبقي لكل بند. لا تتغير الكمية إلا عند اختيار اعتماد كمية ساب.')}</p>
+  <div class="hbar"><input id="hq" type="search" placeholder="${t('PO or item','الأمر أو الصنف')}" oninput="hub.filterRows()"><select id="hf" onchange="hub.filterRows()">${['Needs attention','All',...states,...new Set(items.map(x=>x.decision).filter(Boolean))].map(k=>`<option value="${e(k)}">${e(label(k))} (${items.filter(x=>sapMatch(x,k)).length})</option>`).join('')}</select></div><div id="hr"></div>`,tools());
+  filterRows();if(scroll)host.scrollIntoView({block:'start'});return
+ }
  host.innerHTML=section(file.name,`<p>${t('Reference only. Approval marks matched invoices as submitted.','مرجع للمقارنة. الاعتماد يسجل تقديم الفواتير المطابقة.')} ${r.previous?' · '+label('Previous')+' #'+r.previous:''}</p>`+
  stats([...new Set(items.map(x=>x.state))].map(k=>[k,items.filter(x=>x.state===k).length]).concat(r.previous?[[label('Changed'),items.filter(x=>x.change==='Changed').length]]:[]))+
  `<div class="hbar"><input type="search" id="hq" oninput="hub.filterRows()" placeholder="${t('Search all fields','بحث في كل الحقول')}"><select id="hf" onchange="hub.filterRows()">${[...new Set(['All',...items.flatMap(x=>[x.state,x.change,x.decision]).filter(Boolean)])].map(x=>`<option value="${x}">${e(label(x))}</option>`).join('')}</select><div id="bulk"></div></div><div id="hr"></div>`,tools());
  filterRows();if(scroll)host.scrollIntoView({block:'start'})
 }
+function sapMatch(x,k){
+ return k==='Needs attention'?!['Completed','Match'].includes(x.state)&&!['Ignore','Verified','Reject'].includes(x.decision):k==='All'||x.state===k||x.decision===k
+}
+async function useSAP(i){
+ const x=items[i],p=data.pos.find(p=>p.number===x.po);
+ if(!p||!x.line_id||x.state!=='Difference')return;
+ const quantity=Number(x.row.Remaining_Qty);
+ if(!confirm(t('Change remaining pieces for ','تغيير الكمية المتبقية للبند ')+x.po+' · '+x.sku+'   '+x.local+' → '+quantity+'?'))return;
+ try{
+  await api('pos/'+p.id+'/lines/'+x.line_id+'/open-quantity','POST',{quantity,previous:x.local,sku:x.sku,reason:'SAP upload #'+key+' row '+(i+1)});
+  focusId=key;await refresh()
+ }catch(err){toast(err.message)}
+}
+function sapReason(x){
+ if(x.state!=='Difference')return label(x.state);
+ const gap=Number(x.row.Remaining_Qty)-x.local;
+ return t('SAP shows ','ساب يعرض ')+num(Math.abs(gap))+(gap>0?t(' more pieces',' قطعة إضافية'):t(' fewer pieces',' قطعة أقل'))
+}
+function sapRows(q){
+ shown=items.filter(x=>sapMatch(x,filter)&&JSON.stringify(x).toLowerCase().includes(q));
+ sheets=[];
+ sheet(t('SAP comparison','مقارنة ساب'),shown.map(x=>({PO:x.po,Line:x.row.Po_Item,SKU:x.sku,SAP:x.row.Remaining_Qty,Sial:x.local,Reason:sapReason(x),Decision:label(x.decision)})),false);
+ const rows=shown.slice(0,limit).map(x=>{
+  const p=data.pos.find(p=>p.number===x.po),r=x.row;
+  const buttons=btn(t('Keep Sial','إبقاء سيال'),'decide('+x.idx+',"Ignore")')+btn(label('Investigate'),'decide('+x.idx+',"Investigate")')+
+    (x.state==='Difference'&&isOwner()&&p&&x.line_id?btn(t('Use SAP quantity','اعتماد كمية ساب'),'useSAP('+x.idx+')','primary'):'');
+  return [p?orderLink(p.id):cell(x.po),cell(r.Po_Item),cell(x.sku),cell(r.Remaining_Qty&&Number.isFinite(+r.Remaining_Qty)?+r.Remaining_Qty:r.Remaining_Qty),cell(x.local),
+   '<strong>'+e(sapReason(x))+'</strong>'+(x.decision?' · '+e(label(x.decision)):''),
+   `<details><summary>${label('Details')}</summary>${label('Ordered')} ${cell(r.Ordered_Quantity)} · GR ${cell(r.Gr_Qty)} · ${e(r.Procstate_name)}<div class="hbar">${buttons}</div></details>`]
+ });
+ document.querySelector('#hr').innerHTML=table(['PO','Line','SKU','SAP','Sial','Reason',''],rows)+(shown.length>limit?btn(t('More rows','المزيد'),'more()'):'')+(last.absent.length?'<details><summary>'+t('Missing from latest file','غير موجود في آخر ملف')+' · '+last.absent.length+'</summary>'+table(['PO','Line'],last.absent.map(x=>[cell(x.Purchasing_Document),cell(x.Po_Item)]))+'</details>':'')
+}
 function filterRows(){
  const q=document.querySelector('#hq').value.toLowerCase();filter=document.querySelector('#hf').value;
+ if(lib.files.find(f=>f.id===key)?.kind==='Orders')return sapRows(q);
  shown=items.filter(x=>(filter==='All'||[x.decision,x.state,x.change].includes(filter))&&JSON.stringify(x).toLowerCase().includes(q));
  const eligible=shown.filter(x=>x.state==='Ready'&&!x.decision);
  document.querySelector('#bulk').innerHTML=eligible.length?btn(t('Approve matched ','اعتماد المطابق ')+eligible.length,'decide(-1,"Approve")','primary'):'';
@@ -190,7 +230,7 @@ function* pages(){
      values.forEach((v,x)=>{
       const w=width/values.length,l=left+w*(s.rtl?values.length-1-x:x);
       ctx.fillStyle=dark?'#103462':total?'#dcdfe5':y%2?'#f3f7fb':'white';ctx.fillRect(l,top,w,67);
-      ctx.fillStyle=dark?'white':'#102840';ctx.font=(dark||total||!y?'bold ':'')+(!y?37:s.total?29:22)+'px Arial';
+      ctx.fillStyle=dark?'white':'#102840';ctx.font=(dark||total||!y?'bold ':'')+(!y?37:s.total?29:22)+'px'+face;
       ctx.textAlign=s.rtl||typeof v==='number'?'right':'left';
       ctx.fillText(typeof v==='number'?num(v):String(v??''),l+(ctx.textAlign==='right'?w-14:14),top+43,w-28)
      })
@@ -200,13 +240,14 @@ function* pages(){
  }
 }
 function show(print){
+ if(print)return pdfPages(pages(),'Sial-'+view);
  const d=document.createElement('dialog');d.className='hpreview';document.body.append(d);
- d.innerHTML='<div class="hbar"><button class="secondary" onclick="this.closest(\'dialog\').close()">'+t('Close','إغلاق')+'</button><button class="primary" onclick="window.print()">PDF</button></div>';
+ d.innerHTML='<div class="hbar"><button class="secondary" onclick="this.closest(\'dialog\').close()">'+t('Close','إغلاق')+'</button><button class="primary" onclick="hub.print()">PDF</button></div>';
  d.onclose=()=>d.remove();
  let i=0;for(const c of pages()){const img=document.createElement('img'),name='Sial-'+(++i)+'.png';img.src=c.toDataURL();img.onclick=()=>{const a=document.createElement('a');a.href=img.src;a.download=name;a.click()};d.append(img);c.width=1}
- d.showModal();if(print)Promise.all([...d.images||d.querySelectorAll('img')].map(i=>i.decode())).then(()=>window.print());else toast(t('Tap a page to save it','اضغط على الصفحة لحفظها'))
+ d.showModal();toast(t('Tap a page to save it','اضغط على الصفحة لحفظها'))
 }
-return {async batchMail(){
+return {useSAP,async batchMail(){
  const choices=matches.map(({idx,sig,decision,source})=>({idx,sig,decision,source}));
  if(!choices.length||!confirm(t('Mark invoices submitted? ','تأكيد تقديم الفواتير؟ ')+choices.length))return;
  try{await api('reference/'+choices[0].source,'POST',{outcome:'Approve',choices});await refresh()}catch(ex){toast(ex.message)}

@@ -45,6 +45,7 @@ def verify(password, stored):
 
 
 def capability(path,method):
+    if path=='/api/daily':return ''
     if path in ('/api/wording','/api/work-files') or path.startswith('/api/work-files/'):return ''
     if path.startswith('/api/stock-export'):return 'inventory_view'
     if path.startswith("/api/follow/stock"): return "inventory_edit"
@@ -117,10 +118,10 @@ async def protect(request:Request,call_next):
                       or (path.startswith(('/api/wording','/api/status-options')) and request.method!='GET')):
         return JSONResponse({'detail':'Primary admin only'},status_code=403)
     if not user['is_admin'] and user['permissions']=='ngh_reschedule':
-        if not path.startswith('/api/notifications') and path not in ('/api/auth/me','/api/po-pdf/merge','/api/ngh-schedule','/api/ngh-schedule/updates') and not (path.startswith('/api/po-lines/') and path.endswith('/reschedule')):
+        if path!='/api/daily' and not path.startswith('/api/notifications') and path not in ('/api/auth/me','/api/po-pdf/merge','/api/ngh-schedule','/api/ngh-schedule/updates') and not (path.startswith('/api/po-lines/') and path.endswith('/reschedule')):
             return JSONResponse({'detail':'NGH scheduling access only'},status_code=403)
     if user['role']=='warehouse':
-        allowed=path.startswith('/api/notifications') or path in ('/api/po-pdf/merge','/api/dashboard','/api/auth/me','/api/auth/password') or path.startswith(('/api/warehouse-assignments','/api/documents/'))
+        allowed=path=='/api/daily' or path.startswith('/api/notifications') or path in ('/api/po-pdf/merge','/api/dashboard','/api/auth/me','/api/auth/password') or path.startswith(('/api/warehouse-assignments','/api/documents/'))
         if not allowed:return JSONResponse({'detail':'Warehouse access is limited to assigned work'},status_code=403)
     if path not in ('/api/auth/me','/api/auth/password') and not user['is_admin']:
         required=capability(path,request.method)
@@ -297,6 +298,7 @@ def delete_user(user_id:int,request:Request):
         c.execute('UPDATE invoice_number_transfers SET user_id=NULL WHERE user_id=?',(user_id,))
         c.execute('UPDATE po_invoice_numbers SET assigned_by=NULL WHERE assigned_by=?',(user_id,))
         c.execute('UPDATE tasks SET created_by=NULL WHERE created_by=?',(user_id,))
+        c.execute('UPDATE daily_log SET member=NULL WHERE member=?',(user_id,))
         c.execute('DELETE FROM users WHERE id=?',(user_id,))
         c.execute('INSERT INTO audit(user_id,action,target) VALUES(?,?,?)',(request.state.user['id'],'delete_user',target['username']))
     return {'ok':True}

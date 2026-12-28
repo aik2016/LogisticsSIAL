@@ -147,16 +147,29 @@ function uploadTabs(){
  entries.push(['runs',loc('Upload reports','تقارير الرفع')]);
  return tabs(entries,view,'go')
 }
-let reportSection='overview';
-function switchReport(k){if(k==='outstanding')return go(k);reportSection=k;reportView()}
+let reportSection='library';
+function switchReport(k){if(k==='outstanding')return go(k);travel(()=>{reportSection=k;reportView();scrollTo(0,0)})}
 const previousReports=reportView;
 reportView=function(){
+ if(reportSection==='library'){
+  const entries=[
+    ['weekly','file-text','Weekly summary','الملخص الأسبوعي','Problems, next steps and highlights','المشكلات والخطوات القادمة والإنجازات'],
+    ['outstanding','clock','Outstanding quantities','الكميات المتبقية','By due date and region','حسب التاريخ والمنطقة'],
+    ['orders','files','Purchase orders','أوامر الشراء','New orders, values and master list','الأوامر الجديدة والقيم والقائمة الكاملة'],
+    ['deliveries','truck','Deliveries','التسليم','Booking and delivery schedules','الحجز وجداول التسليم'],
+    ['overview','chart-column','Demand','الطلب','Items and regions','الأصناف والمناطق'],
+    ['inventory','warehouse','Inventory','المخزون','Stock by item and batch','المخزون حسب الصنف والدفعة'],
+    ['payments','wallet','Payments','المدفوعات','Invoices and collections','الفواتير والتحصيل'],
+    ['team','users','Performance','الأداء','Daily operations','العمليات اليومية']
+  ];
+  return shell('<div class="library4">'+entries.filter(([k])=>!['weekly','payments'].includes(k)||can('accounting_edit')).map(([k,icon,en,ar,desc,description])=>`<button onclick="switchReport('${k}')"><i data-lucide="${icon}"></i><strong>${loc(en,ar)}</strong><span>${loc(desc,description)}</span></button>`).join('')+'</div>',tr('reports'))
+ }
  previousReports();
  const tools=document.querySelector('.report-tools');
  if(!tools)return;
  const main=tools.closest('main'),received=tools.previousElementSibling;
  const entries=[['outstanding',loc('Outstanding','المتبقي')],['overview',loc('Overview','نظرة عامة')],['deliveries',loc('Deliveries','التسليم')],...(can('accounting_edit')?[['weekly',loc('Weekly','الأسبوعي')]]:[]),['orders',loc('Orders','الأوامر')],['inventory',tr('inventory')],['payments',loc('Payments','المدفوعات')],['team',loc('Performance','الأداء')]];
- main.querySelector('.page-title').insertAdjacentHTML('afterend',tabs(entries,reportSection,'switchReport'));
+ main.querySelector('.page-title').insertAdjacentHTML('afterend',tabs([['library',loc('All reports','كل التقارير')],...entries.filter(([k])=>k===reportSection)],reportSection,'switchReport'));
  for(const el of main.children){
   if(el.matches('.page-title,.workspace-tabs,.op-nav'))continue;
   let tab=el.matches('.studio,.schedule-builder')?'deliveries':(el===received||el===tools)?'orders':el.matches('.daily-report')?'team':el.matches('.report-finance')?'payments':el.matches('.report-items')?'overview':'overview';
@@ -189,9 +202,9 @@ shell=function(content,title,subtitle){
  const main=document.querySelector('main.main');
  if(main&&user&&user.role!=='warehouse'){
   main.querySelector('.page-title')?.insertAdjacentHTML('beforeend',`<div class="op-nav">
-  <button class="secondary" onclick="history.back()" ${!history.state?.depth?'disabled':''}>${loc('Back','رجوع')}</button>
+  <button class="secondary" aria-label="${loc('Back','رجوع')}" onclick="history.back()" ${!history.state?.depth?'disabled':''}>${lang==='ar'?'→':'←'}</button>
   <button class="secondary" onclick="go('control')">${loc('Home','الرئيسية')}</button>
-  <button class="secondary" onclick="history.forward()">${loc('Forward','التالي')}</button></div>`);
+  <button class="secondary" aria-label="${loc('Forward','التالي')}" onclick="history.forward()">${lang==='ar'?'←':'→'}</button></div>`);
  }
 };
 const baseOpRender=render;
@@ -199,7 +212,7 @@ render=function(){
  if(user&&view==='library'&&can('pos_edit'))return shell(documentArchive(),tr('imports'));
  return baseOpRender();
 };
-const route=()=>({view,selectedPO,regionFilter,poFilter,poSearch,searchAll,openProblemsOnly,priorityTab,priorityRegion,reportSection,filter:follow.currentFilter(),y:scrollY});
+const route=()=>({view,selectedPO,regionFilter,poFilter,poSearch,searchAll,openProblemsOnly,priorityTab,priorityRegion,reportSection,inventoryPage,inventorySelected,filter:follow.currentFilter(),y:scrollY});
 function routeUrl(){return selectedPO?'#po/'+selectedPO:'#'+view}
 function snapshot(){
  if(user&&history.state?.sial)history.replaceState({...history.state,...route()},'');
@@ -215,13 +228,13 @@ function travel(fn){
  }finally{navigating=false}
 }
 const opGo=go,opOpen=openPO;
-go=k=>travel(()=>opGo(k));
+go=k=>travel(()=>{if(k==='reports')reportSection='library';opGo(k)});
 openPO=id=>travel(()=>opOpen(id));
 returnFromPO=()=>history.state?.depth?history.back():go(poReturnView||'open');
 window.addEventListener('popstate',e=>{
  const s=e.state;
  if(!s?.sial||!user)return;
- ({view,selectedPO,regionFilter,poFilter,poSearch,searchAll,openProblemsOnly,priorityTab,priorityRegion,reportSection}=s);
+ ({view,selectedPO,regionFilter,poFilter,poSearch,searchAll,openProblemsOnly,priorityTab,priorityRegion,reportSection,inventoryPage,inventorySelected}=s);
  follow.restoreFilter(s.filter);render();
  requestAnimationFrame(()=>scrollTo(0,s.y||0))
 });

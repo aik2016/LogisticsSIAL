@@ -128,6 +128,7 @@ def compare(c,key):
             if ref:invoices[ref].append(i)
     lines=defaultdict(list)
     if k=='Orders':
+        known={p[0] for p in c.execute('SELECT number FROM pos')}
         for l in balances(c)[0]:lines[l['number'],l['line_no'].split('-')[0].lstrip('0')].append(l)
     newer={}
     if k in ('Invoices','Mail'):
@@ -147,13 +148,20 @@ def compare(c,key):
             state='Reference' if r.get('Status')=='Valid' else 'Review'
         if k=='Orders':
             group=lines[po,r['Po_Item'].lstrip('0')]
-            if group:
-                local=sum(l['remaining'] for l in group)
-                try:state='Match' if Decimal(r['Remaining_Qty'])==local else 'Difference'
-                except InvalidOperation:state='Review'
-                if any(l['archived'] or l['status']=='cancelled' for l in group):state='Review'
-            else:state='Missing line'
-            if 'reject' in r['Procstate_name'].lower() or r['Ordered_Quantity'] in ('1','1.000'):state='Review'
+            if group:local=sum(l['remaining'] for l in group)
+            try:
+                sap=Decimal(r['Remaining_Qty'])
+                if not sap.is_finite() or sap<0 or sap!=int(sap):state='Invalid quantity'
+                elif 'reject' in r['Procstate_name'].lower():state='Rejected by SAP'
+                elif not group:state='Missing line' if po in known else 'Missing PO'
+                elif sap==local==0:state='Completed'
+                elif any(l['archived'] or l['status'] in ('paid','cancelled') for l in group):state='Closed in Sial'
+                elif sap==local:state='Match'
+                elif sap<sum(l['reserved'] for l in group):state='Below reserved quantity'
+                elif len(group)>1:state='Split schedule'
+                elif r['Ordered_Quantity'] in ('1','1.000'):state='Check single unit'
+                else:state='Difference'
+            except InvalidOperation:state='Invalid quantity'
         elif k=='Receipts':
             matches=c.execute("""SELECT p.number,l.line_no,sum(il.quantity) FROM gr_postings g JOIN invoices i ON i.id=g.invoice
               JOIN pos p ON p.id=i.po_id JOIN invoice_lines il ON il.invoice_id=i.id JOIN po_lines l ON l.id=il.po_line_id
@@ -187,8 +195,14 @@ def compare(c,key):
                         state='Ready'
                         target=i['id']
         if counts[ident]>1 or not all(ident):state='Review';target=None
+        if k=='Orders':
+            if counts[ident]>1:state='Duplicate SAP line'
+            if not all(ident):state='Incomplete reference'
         sig=digest(json.dumps([k,r,local,state],sort_keys=True).encode())
         result.append(dict(idx=idx,row=r,change=change,prior=old[0] if change=='Changed' else {},po=po,local=local,state=state,target=target,sig=sig,decision=decisions.get(sig,'')))
+        if k=='Orders' and group:
+            result[-1]['sku']=', '.join(sorted(set(l['item_code'] for l in group)))
+            if len(group)==1:result[-1]['line_id']=group[0]['id']
     return dict(items=result,previous=prev[0] if prev else None,absent=[r for ident,v in prior.items() if ident not in counts for r in v])
 
 @app.get('/api/reference/{key}')

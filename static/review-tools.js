@@ -139,18 +139,21 @@ paintScheduleImages=function(){
  const [region,item]=JSON.parse(k);
  studioTable.push([region,'','','',item,q,money&&m?missing+' '+m:'',money?a/100:''])
  }
- host.innerHTML=`<div class="op-actions"><strong>${selected.length} · ${esc(studioTitle)}</strong><button class="primary" onclick="imageStudio()">${loc('Image','صورة')}</button><button class="secondary" onclick="workbook('Report',[[studioTitle],...studioTable])">Excel</button><button class="secondary" onclick="window.print()">PDF</button></div>
+ host.innerHTML=`<div class="op-actions"><strong>${selected.length} · ${esc(studioTitle)}</strong><button class="primary" onclick="imageStudio()">${loc('Image','صورة')}</button><button class="secondary" onclick="workbook('Report',[[studioTitle],...studioTable])">Excel</button><button class="secondary" onclick="imageStudio(true)">PDF</button></div>
  ${change?loc('Recorded changes since tracking began. Earlier history may be incomplete.','التغييرات منذ بدء التتبع. قد يكون السجل السابق ناقصاً.'):money?loc('Totals exclude unpriced lines. Select a price to verify it.','الإجماليات تستثني البنود بلا سعر. اختر السعر للتحقق منه.') :''}
  <div class="op-scroll"><table>${studioTable.map((row,i)=>'<tr class="'+(!i||i>=subtotal?'sum':'')+'">'+row.map((v,j)=>'<td>'+(ids[i]&&j===6&&user.is_admin?`<button class="secondary" onclick="priceStudio(${ids[i]})">${esc(String(v))}</button>`:esc(String(v)))+'</td>').join('')+'</tr>').join('')}</table></div>`
 };
-function imageStudio(){
+function imageStudio(pdf=false){
+ const pages=[];
  const sizes=[325,560,200,180,225,175,200,175];
- for(let i=1;i<studioTable.length;i+=70){
- const lines=[studioTable[0],...studioTable.slice(i,i+70)],c=document.createElement('canvas');c.width=sizes.reduce((a,b)=>a+b);c.height=78+lines.length*50;
- const g=c.getContext('2d');g.direction=lang==='ar'?'rtl':'ltr';g.textAlign='start';g.fillStyle='#133667';g.fillRect(0,0,c.width,c.height);g.font='bold 26px Arial';g.fillStyle='white';g.fillText(studioTitle,lang==='ar'?c.width-24:24,48);
- lines.forEach((row,k)=>{let x=lang==='ar'?c.width:0;const y=78+50*k;g.fillStyle=!k?'#096f83':k%2?'white':'#edf4ff';g.fillRect(0,y,c.width,50);g.font='22px Arial';g.fillStyle=k?'#183653':'white';row.forEach((v,j)=>{if(lang==='ar')x-=sizes[j];g.fillText(typeof v==='number'?v.toLocaleString('en-US',{maximumFractionDigits:8}):String(v),x+(lang==='ar'?sizes[j]-12:12),y+33,sizes[j]-24);if(lang!=='ar')x+=sizes[j]})});
+ for(let i=1;i<studioTable.length;i+=26){
+ const lines=[studioTable[0],...studioTable.slice(i,i+26)],c=document.createElement('canvas');c.width=sizes.reduce((a,b)=>a+b);c.height=78+lines.length*50;
+ const g=c.getContext('2d');g.direction=lang==='ar'?'rtl':'ltr';g.textAlign='start';g.fillStyle='#133667';g.fillRect(0,0,c.width,c.height);g.font='bold 26px'+face;g.fillStyle='white';g.fillText(studioTitle,lang==='ar'?c.width-24:24,48);
+ lines.forEach((row,k)=>{let x=lang==='ar'?c.width:0;const y=78+50*k;g.fillStyle=!k?'#096f83':k%2?'white':'#edf4ff';g.fillRect(0,y,c.width,50);g.font='22px'+face;g.fillStyle=k?'#183653':'white';row.forEach((v,j)=>{if(lang==='ar')x-=sizes[j];g.fillText(typeof v==='number'?v.toLocaleString('en-US',{maximumFractionDigits:8}):String(v),x+(lang==='ar'?sizes[j]-12:12),y+33,sizes[j]-24);if(lang!=='ar')x+=sizes[j]})});
+ if(pdf){pages.push(c);continue}
  const a=document.createElement('a');a.download='Schedule-'+i+'.png';a.href=c.toDataURL();a.click()
  }
+ if(pdf)pdfPages(pages,'Sial-deliveries')
 }
 loadUploadHistory=async function(){
  const h=document.querySelector('#upload-history');if(!h)return;

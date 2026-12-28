@@ -4,7 +4,6 @@
   AR.imports='مركز الرفع';
   const labels = {
     shipments: 'الشحنات|Shipments',
-    incoming: 'الوارد والعجز|Supply',
     heading: 'المتابعة اليومية|Daily follow-up',
     today: 'تسليم اليوم|Due today',
     overdue: 'متأخرة بلا إثبات|Overdue without proof',
@@ -82,7 +81,6 @@
     plan: 'تغطية بنود الشراء|PO line coverage',
     arrive: 'تسجيل استلام في دفعة قائمة|Record receipt into existing batch',
     location: 'ربط الدفعات والبنود بالمستودعات|Assign batches and lines to warehouses',
-    inbound: 'الشحنات الواردة|Inbound shipments',
     destinationWH: 'مستودع الوصول|Destination warehouse',
   };
   const ar = () => lang === 'ar',
@@ -93,7 +91,7 @@
   const nav = () =>
     [
       ['shipments', 'truck', ['pos_view', 'pos_edit', 'invoice_edit', 'reports_view'].some(can)],
-      ['incoming', 'package-plus', ['inventory_view', 'inventory_edit', 'reports_view'].some(can)],
+
     ].filter((x) => x[2]);
   const b = (x) => '<bdi dir="auto">' + esc(x ?? '—') + '</bdi>';
   const tag = (k) =>
@@ -217,35 +215,17 @@
         ?.insertAdjacentHTML('afterend', '<section id="ftimeline" class="follow"></section>');
       const id = selectedPO;
       load(document.querySelector('#ftimeline'), (d) => {
-        const s = d.shipments.filter((x) => x.po_id === id),
-          risks = d.risk.filter((x) => x.po_id === id && x.gap);
-        return (
-          (s.length ? '<h3>' + t('timeline') + '</h3>' + s.map(shipment).join('') : '') +
-          (risks.length
-            ? '<h3>' +
-              t('risk') +
-              '</h3>' +
-              grid(
-                ['line', 'sku', 'due', 'gap', 'state'],
-                risks.map((x) => [b(x.line_no), b(x.item_code), b(x.due_date), b(x.gap), tag(x.state)]),
-              ) +
-              btn('incoming', "follow.go('incoming','risk')")
-            : '')
-        );
+        const s = d.shipments.filter((x) => x.po_id === id);
+        return s.length ? '<h3>' + t('timeline') + '</h3>' + s.map(shipment).join('') : '';
       });
     }
-    const link = view === 'inventory' ? 'incoming' : '';
-    if (link && nav().some((x) => x[0] === link))
-      document
-        .querySelector('.page-title')
-        ?.insertAdjacentHTML('beforeend', btn(t(link), "follow.go('" + link + "')", 'primary'));
     window.lucide?.createIcons();
   };
   render = function () {
     if (!user || !nav().some((x) => x[0] === view)) return originalRender();
     shell('<div class="follow" id="follow-main"></div>', view==='shipments'?tr('imports'):t(view));
     const el = document.querySelector('#follow-main');
-    load(el, view === 'incoming' ? incoming : shipments);
+    load(el, shipments);
   };
   async function load(el, fn) {
     if (!el) return;
@@ -279,7 +259,6 @@
       cards.push([bilingual('Overdue ASNs','إشعارات شحن متأخرة'),subset(d,'overdue').length,'truck',"follow.go('shipments','overdue')"]);
       cards.push([t('changed'),subset(d,'changed').length,'calendar-sync',"follow.go('shipments','changed')"]);
     }
-    if(nav().some(x=>x[0]==='incoming'))cards.push([t('risk'),d.risk.filter(x=>x.gap).length,'boxes',"follow.go('incoming','risk')"]);
     return '<div class="fcards">'+cards.map(([label,count,icon,action])=>`<button onclick="${action}"><i data-lucide="${icon}"></i><strong>${count}</strong>${label}<span>→</span></button>`).join('')+'</div>';
   }
   function shipment(s) {
@@ -517,14 +496,16 @@
                 '</div>',
             )
             .join('') +
-          (stock.swapped
+          (stock.bad_asn ? '<div class="asn-swap">'+say('Correct the ASN dates. Expiry must be five years minus one day.','صحح تواريخ الإشعار. الصلاحية خمس سنوات ناقص يوم.')+'</div>' :
+          stock.date_conflict ? '<div class="asn-swap">'+say('Both date pairs are valid but differ. Verify the batch label.','التاريخان صحيحان ومختلفان. راجع ملصق الدفعة.')+'</div>' :
+          stock.fix_stock
             ? '<div class="asn-swap">' +
               say(
-                'Possible day/month reversal in inventory. Check the PDF.',
-                'يبدو أن اليوم والشهر معكوسان في المخزون. راجع الملف.',
+                'ASN dates pass the five-year rule. Stock dates need correction. ',
+                'تواريخ الإشعار صحيحة. صحح تواريخ المخزون. ',
               ) +
               (can('inventory_edit')
-                ? action(say('Review correction', 'مراجعة التصحيح'), 'correct(' + i + ',' + j + ')')
+                ? action(say('Fix stock dates', 'تصحيح تواريخ المخزون'), 'correct(' + i + ',' + j + ')')
                 : say(' Ask inventory staff to verify.', ' اطلب من مسؤول المخزون التحقق.')) +
               '</div>'
             : '') +
@@ -581,14 +562,11 @@
       (s.conflicts?.length && !s.verified ? ' · ' + b(s.conflicts.join(', ')) : '') +
       '</div>' +
       (!s.saved && !duplicate
-        ? action(editing === i ? say('Close', 'إغلاق') : say('Edit', 'تعديل'), 'edit(' + i + ')') +
-          (ok || change
-            ? action(
-                change ? say('Approve revision', 'اعتماد التعديل') : say('Approve ASN', 'اعتماد الإشعار'),
-                'approve(' + i + ')',
-                'primary',
-              )
-            : action(say('Recheck', 'إعادة الفحص'), 'recheck(' + i + ')'))
+        ? action(editing === i ? say('Close', 'إغلاق') : (s.result?.checks?.some(x=>x.bad_asn)?say('Correct ASN','تصحيح الإشعار'):say('Edit', 'تعديل')), 'edit(' + i + ')') +
+          (editing === i ? '' : (ok || change
+            ? action(say('Approve','اعتماد'),'approve('+i+')','primary')
+            : action(say('Recheck','إعادة الفحص'),'recheck('+i+')')+'<button type="button" disabled>'+say('Approve','اعتماد')+'</button>'))+
+          action(say('Reject','رفض'),'reject('+i+')','danger')
         : '') +
       '</footer>' +
       (editing === i ? editor(s, i) : '') +
@@ -904,90 +882,6 @@
       if(target===queue&&target.length===1&&target[0].type==='odoo'&&document.querySelector('#upload-review'))openDoc(0);
     }
   }
-  const etaFields = () =>
-    input('day', '', 'date', false) +
-    selectF('state', ['awaiting', 'estimated', 'confirmed']) +
-    input('source') +
-    btn('save', '', 'primary');
-  function incoming(d) {
-    const edit = can('inventory_edit'),
-      risk = d.risk.filter((x) => filter !== 'risk' || x.gap);
-    return (
-      tabs(['all', 'risk'], filter, 'filter') +
-      '<h3>' +
-      t('plan') +
-      '</h3>' +
-      grid(
-        ['po', 'line', 'sku', 'due', 'need', 'now', 'soon', 'gap', 'next', 'state'],
-        risk.map((x) => [
-          poLink(x),
-          b(x.line_no),
-          b(x.item_code),
-          b(x.due_date),
-          b(x.need),
-          b(x.now),
-          b(x.soon),
-          b(x.gap),
-          b(x.next || '—'),
-          tag(x.state),
-        ]),
-      ) +
-      box(
-        say('Batch availability', 'المتاح حسب الدفعة'),
-        grid(
-          ['sku', 'batch', 'expiry', 'now'],
-          d.batches.map((x) => [b(x.item_code), b(x.batch_no), b(x.expiry_date), b(x.free)]),
-        ),
-      ) +
-      '<h3>' +
-      t('inbound') +
-      '</h3>' +
-      (edit
-        ? box(
-            t('add'),
-            '<form data-post="follow/stock/inbound">' +
-              input('origin') +
-              input('sku') +
-              input('qty', '', 'number') +
-              etaFields() +
-              '</form>',
-          )
-        : '') +
-      d.inbound
-        .map((x) =>
-          box(
-            [
-              b(x.origin),
-              '→',
-              b(x.sku),
-              b(x.received + ' / ' + x.qty),
-              b(x.day || '—'),
-              tag(x.received === x.qty ? 'received' : x.state),
-            ].join(' '),
-            grid(
-              ['day', 'state', 'source'],
-              x.history.map((h) => [b(h.day), tag(h.state), b(h.source)]),
-            ) +
-              (edit && x.received < x.qty
-                ? '<form data-post="follow/stock/inbound" data-id="' +
-                  x.id +
-                  '">' +
-                  etaFields() +
-                  '</form><form data-post="follow/stock/inbound" data-id="' +
-                  x.id +
-                  '"><input type="hidden" name="previous" value="' +
-                  x.received +
-                  '">' +
-                  input('batch') +
-                  input('qty', '', 'number') +
-                  btn('arrive') +
-                  '</form>'
-                : ''),
-          ),
-        )
-        .join('')
-    );
-  }
   document.addEventListener('submit', async (e) => {
     const f = e.target;
     if (!f.matches('form[data-post],form[data-review]')) return;
@@ -1071,6 +965,15 @@
     },
     approve,
     recheck,
+    async reject(i){
+      if(busy||!confirm(say('Reject this entire ASN in Sial? No stock will be reserved.','رفض الإشعار بالكامل في سيال دون حجز المخزون؟')))return;
+      busy=true;
+      const row=queue[i];
+      try{
+        await api('follow/reject/'+row.id,'POST',{});
+        originals.delete(row);queue.splice(i,1);editing=-1;
+      }catch(e){toast(e.message)}finally{busy=false;draw()}
+    },
     async correct(i, j) {
       if (busy) return;
       const row = queue[i],
@@ -1083,7 +986,7 @@
           say('Update inventory dates for batch ', 'تعديل تواريخ الدفعة في المخزون ') +
             lot.batch +
             '\n' +
-            (before[0] ? reason('manufactured') + ' ' + before[0] + ' → ' + after[0] + '\n' : '') +
+            reason('manufactured') + ' ' + (before[0]||'—') + ' → ' + after[0] + '\n' +
             t('expiry') +
             ' ' +
             before[1] +

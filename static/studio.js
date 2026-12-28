@@ -4,7 +4,7 @@ let studioRegion='',studioFrom='',studioTo='',studioItem='',studioExcluded=new S
 const baseRender=render;render=function(){if(view==='studio')return assignmentStudio();return baseRender()};
 const baseShell=shell;shell=function(content,title,subtitle=''){
  if(view==='control')content=studioHome()+content;
- if(view==='reports')content=dailyReportPanel()+content;
+ if(view==='reports'&&reportSection==='team')content=dailyReportPanel()+content;
  baseShell(content,title,subtitle);
  if(user?.is_admin){
    const side=document.querySelector('.side');if(side){const button=document.createElement('button');button.className='studio-side';button.innerHTML='<i data-lucide="clipboard-list"></i><span class="nav-label">'+tr('studio')+'</span>';button.onclick=()=>go('studio');side.insertBefore(button,side.querySelector('[data-nav="admin"]'));window.lucide?.createIcons()}

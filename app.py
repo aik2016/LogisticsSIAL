@@ -14,7 +14,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from batch_dates import repair_inventory, valid_pair
+from batch_dates import valid_pair
 
 ROOT = Path(__file__).parent
 DB = Path(os.getenv('LOGISTICS_DB', ROOT / 'logistics.db'))
@@ -285,7 +285,7 @@ class Task(BaseModel):
     details: str = ''
 
 
-RELEASE='20261226-sial.3'
+RELEASE='20261228-sial.4'
 
 @app.get('/release')
 def release():
@@ -325,7 +325,8 @@ def dashboard_data():
             due = date.fromisoformat(p['due_date']) if p['due_date'] else None
             p['days_to_due'] = (due-today).days if due else None
             source_done = (p['source_status'] or '').lower().startswith('delivered') and str(p['source_remaining'] or '').strip() in ('0','0.0','0.00')
-            if source_done and not p['delivered_qty']: p['delivered_qty'] = p['ordered_qty']
+            p['historical_only']=bool(source_done and not p['delivered_qty'])
+            if p['historical_only']: p['delivered_qty'] = p['ordered_qty']
             outstanding = not source_done and ((p['delivered_qty'] or 0) < (p['ordered_qty'] or 0))
             p['urgent'] = bool(due and due < today and outstanding)
             p['reminder'] = p['days_to_due'] is not None and 0 <= p['days_to_due'] <= 14 and outstanding
@@ -482,7 +483,6 @@ def add_batch(v: Batch):
                 bid=existing['id']
             else:
                 bid=c.execute('INSERT INTO batches(item_code,batch_no,mfg_date,expiry_date,quantity) VALUES(?,?,?,?,?)',tuple(v.model_dump().values())).lastrowid
-            repair_inventory(c, bid)
             c.execute("INSERT INTO movements(batch_id,quantity,type) VALUES(?,?,'receipt')",(bid,v.quantity))
         except sqlite3.IntegrityError as e: missing(str(e))
     return {'id':bid}
@@ -716,3 +716,4 @@ import pricing
 import reconciliation
 import summaries
 import release_ops
+import team_log

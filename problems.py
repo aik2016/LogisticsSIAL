@@ -39,13 +39,6 @@ with db() as connection:
       filename TEXT NOT NULL, content BLOB NOT NULL
     );
     """)
-    for number in ('4600137745','4600163415'):
-        cursor=connection.execute("""INSERT OR IGNORE INTO po_problems(po_id,category,severity,remarks,source_key)
-          SELECT id,'delivery','high','Dispatched but not reflected in NUPCO',? FROM pos WHERE number=?""",
-          ('delivery:'+number,number))
-        if cursor.rowcount:
-            connection.execute("INSERT INTO problem_events(problem_id,actor,action,snapshot) VALUES(?,'System','created',?)",
-                               (cursor.lastrowid,json.dumps({'po_number':number,'remarks':'Dispatched but not reflected in NUPCO'})))
 
 
 def audit(connection, request, problem_id, action, snapshot):

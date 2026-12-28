@@ -203,36 +203,14 @@ B3 10 10-01-2025 09-01-2030 EA 100%"""
         v["lots"][0]["expiry"] = "2031-04-25"
         self.assertIn("expiry", self.inspect(v)["issues"])
 
-    def test_incoming(self):
-        p = "follow/stock/inbound"
-        key = self.post(
-            p,
-            dict(
-                origin="Poland",
-                sku="RIM-801",
-                warehouse="WH",
-                qty=100,
-                state="awaiting",
-                source="supplier",
-                day="",
-            ),
-        )["id"]
-        risk = lambda: next(x for x in self.overview()["risk"] if x["item_code"] == "RIM-801")
-        self.assertEqual(risk()["gap"], 100)
-        self.post(
-            p,
-            dict(
-                id=key,
-                state="estimated",
-                source="supplier",
-                day=(business_today() + timedelta(days=3)).isoformat(),
-            ),
-        )
-        self.assertEqual(risk()["state"], "late")
-        self.assertEqual(risk()["gap"], 100)
-        self.post(p, dict(id=key, batch="B1", qty=20, previous=0))
-        self.assertEqual(risk()["gap"], 80)
-        self.assertEqual(risk()["state"], "late")
+    def test_incoming_removed(self):
+        self.assertEqual(self.client.post('/api/follow/stock/inbound',json={}).status_code,404)
+
+    def test_reject_document(self):
+        v=self.preview(days=1)
+        self.post('follow/reject/'+str(v['id']),{})
+        self.assertEqual(self.client.post('/api/follow/check/'+str(v['id']),json=v).status_code,409)
+        self.assertNotIn(v['id'],[x['id'] for x in self.client.get('/api/follow/inbox').json()['records']])
 
     def test_exports(self):
         for path in ["export/masterlist.xlsx", "reports/workbook.xlsx"]:

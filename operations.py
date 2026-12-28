@@ -116,6 +116,11 @@ def archive(po_id:int,request:Request):
             path=DOCS/row['stored_name']
             require(path.is_file(),'Missing original file')
             z.write(path,str(d[0])+'_'+re.sub(r'[/\\]','_',row['filename']))
+        u=request.state.user
+        if u['role']!='warehouse' and (u['is_admin'] or 'pos_edit' in u['permissions'].split(',')):
+            for a in c.execute("""SELECT a.id,a.filename,f.original FROM appointment a JOIN invoices i
+                ON a.invoice=i.id JOIN asn_file f ON f.digest=a.digest WHERE i.po_id=? GROUP BY a.digest""",(po_id,)):
+                z.writestr('ASN_'+str(a[0])+'_'+re.sub(r'[/\\]','_',a[1] or 'ASN.pdf'),a[2])
     return Response(buf.getvalue(),media_type='application/zip',headers={'Content-Disposition':f'attachment; filename="PO-{po_id}.zip"'})
 
 

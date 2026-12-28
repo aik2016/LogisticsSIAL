@@ -43,18 +43,6 @@ function evidencePanel(p,docs){
  ${(r.lines||[]).map(l=>`<p><b>${esc(l.number)} · ${esc(l.item)}</b> · ${fmt(l.booked)} booked<br>${l.batches.map(b=>[b.batch,fmt(b.quantity)+' '+b.unit,b.manufactured,b.expires,b.shelf_life].map(esc).join(' · ')).join('<br>')}</p>`).join('')}</details>`;
  }).join('');
 }
-function printShortages(){
- const source=document.querySelector('.shortage-strip table');
- const popup=window.open('','_blank');
- if(!popup||!source)return;
- const doc=popup.document;
- doc.title='Monthly inventory shortages';
- doc.documentElement.dir=document.documentElement.dir;
- const heading=doc.createElement('h1');heading.textContent=bilingual('Monthly inventory shortages','نقص المخزون الشهري');
- const style=doc.createElement('style');style.textContent='body{font:12pt Arial;color:#162d50}table{width:100%;border-collapse:collapse}th,td{text-align:start;padding:8px;border-bottom:1px solid #ccc}thead{display:table-header-group}';
- doc.head.append(style);doc.body.append(heading);
- const copy=source.cloneNode(true);copy.querySelectorAll('tr').forEach(row=>{row.hidden=false;row.style.display='';});doc.body.append(copy);popup.focus();popup.print();
-}
 async function saveRemarks(e,id){
  e.preventDefault();
  try{await api('pos/'+id+'/remarks','POST',{text:e.target.remarks.value,previous:e.target.remarks.defaultValue});await refresh()}catch(err){toast(err.message)}

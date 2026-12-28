@@ -1,7 +1,7 @@
 """NUPCO GR acknowledgements. Always reconcile the immutable source in the upload transaction."""
 import re
 from collections import Counter
-from batch_dates import day, repair_inventory
+from batch_dates import day
 from datetime import date
 from fastapi import HTTPException
 from app import Invoice, Status, reserve_invoice, transition_invoice, business_today
@@ -78,7 +78,6 @@ def match_batch(c, sku, batch, expiry):
     if len(matches)>1:
         block('ambiguous_batch')
     bid = matches[0]['id']
-    repair_inventory(c,bid)
     stock = c.execute('SELECT * FROM batches WHERE id=?',(bid,)).fetchone()
     if day(stock['expiry_date']) != expiry:
         block('expiry_conflict', inventory=stock['expiry_date'])

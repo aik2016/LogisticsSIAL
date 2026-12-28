@@ -78,6 +78,10 @@ def workflow(c, po_id):
         if r['kind'] not in types:
             docs.append({'id':None,'filename':r['filename'],'document_type':r['kind'],'uploaded_at':r['created_at']})
             types.add(r['kind'])
+    for a in rows(c,"""SELECT a.id,a.filename,a.created FROM appointment a
+        JOIN invoices i ON a.invoice=i.id JOIN asn_file f ON a.digest=f.digest
+        WHERE i.po_id=? ORDER BY a.id DESC""",(po_id,)):
+        docs.append(dict(id=None,appointment=a['id'],document_type='ASN',filename=a['filename'],uploaded_at=a['created']))
     totals=c.execute('''SELECT COALESCE(SUM(l.quantity-COALESCE(l.cancelled_qty,0)),0) ordered,
       COALESCE((SELECT SUM(il.quantity) FROM invoice_lines il JOIN invoices i ON i.id=il.invoice_id
         WHERE i.po_id=? AND i.status IN ('delivered','gr_issued','uploaded','paid')),0) delivered,

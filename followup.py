@@ -2,7 +2,7 @@
 
 import json, re, hashlib, secrets
 from collections import defaultdict
-from batch_dates import day, valid_pair, repair_inventory
+from batch_dates import day, valid_pair
 from starlette.concurrency import run_in_threadpool
 from fastapi import Request, UploadFile, HTTPException, Response
 from app import (
@@ -35,8 +35,21 @@ with db() as c:
     CREATE TABLE IF NOT EXISTS arrival(id INTEGER PRIMARY KEY,inbound_id INTEGER REFERENCES inbound(id),batch INTEGER REFERENCES batches(id),qty INTEGER,actor TEXT,created TEXT DEFAULT CURRENT_TIMESTAMP);
     """)
 
-    c.execute("BEGIN IMMEDIATE")
-    repair_inventory(c)
+    c.execute("CREATE TABLE IF NOT EXISTS rejected_asn(id INTEGER PRIMARY KEY REFERENCES appointment(id), actor TEXT, stamp TEXT DEFAULT CURRENT_TIMESTAMP)")
+
+
+@app.post("/api/follow/reject/{key}")
+def reject_asn(key:int,request:Request):
+    actor=access(request,"invoice_edit")
+    with db() as c:
+        check(c.execute("""INSERT OR IGNORE INTO rejected_asn(id,actor)
+            SELECT id,actor FROM appointment WHERE id=? AND actor=? AND invoice IS NULL""",(key,actor)).rowcount,"conflict")
+    return {"ok":True}
+
+
+def can_correct(x,b):
+    return (b.get("id") is not None and valid_pair(x.get("manufactured"),x.get("expiry"))
+            and not valid_pair(b.get("mfg_date"),b.get("expiry_date")))
 
 
 def check(ok, reason="review"):
@@ -103,7 +116,7 @@ def extract(text):
         and r["lines"] and all(line["booked"] > 0 and
             sum(b["quantity"] for b in line["batches"]) == line["booked"] for line in r["lines"])
     )
-    if r["status"] and r["status"].lower() not in ("approved", "creation pending"):
+    if r["status"] and r["status"].lower() not in ("approved", "creation pending", "approval pending"):
         out["conflicts"].append("Status " + r["status"])
     for label in (
         "ASN ID",
@@ -234,23 +247,22 @@ def review_dates(key: int, v: dict, request: Request):
     with db() as c:
         c.execute("BEGIN IMMEDIATE")
         doc = c.execute(
-            "SELECT payload FROM appointment WHERE id=? AND actor=? AND invoice IS NULL", (key, actor)
+            "SELECT payload FROM appointment WHERE id=? AND actor=? AND invoice IS NULL AND id NOT IN (SELECT id FROM rejected_asn)", (key, actor)
         ).fetchone()
         check(doc)
         batch = c.execute("SELECT * FROM batches WHERE id=?", (v.get("batch_id"),)).fetchone()
         check(batch, "batch")
         before = [batch["mfg_date"], batch["expiry_date"]]
         check(before == v.get("before"), "conflict")
+        check(not json.loads(doc["payload"]).get("conflicts"), "conflict")
         lots = [
             x
             for x in json.loads(doc["payload"])["lots"]
             if x.get("sku") == batch["item_code"] and x.get("batch") == batch["batch_no"]
         ]
-        check(len(lots) == 1 and reversal(lots[0], dict(batch)), "conflict")
+        check(len(lots) == 1 and can_correct(lots[0], dict(batch)), "conflict")
         after = [lots[0]["manufactured"], lots[0]["expiry"]]
         check(after == v.get("after"), "conflict")
-        if not before[0]:
-            after[0] = before[0]
         c.execute(
             "INSERT INTO batch_date_review(appointment_id,batch_id,actor,before_dates,after_dates) VALUES(?,?,?,?,?)",
             (key, batch["id"], actor, json.dumps(before), json.dumps(after)),
@@ -289,6 +301,12 @@ def evaluate(c, v, doc):
         dict(
             batch_id=b.get("id"),
             swapped=reversal(x, b),
+            bad_asn=not valid_pair(x.get("manufactured") or b.get("mfg_date"),x.get("expiry")),
+            fix_stock=can_correct(x,b) and not source.get("conflicts") and any(
+                all(x.get(k)==original.get(k) for k in ("sku","batch","manufactured","expiry"))
+                for original in source.get("lots",[])),
+            date_conflict=valid_pair(b.get("mfg_date"),b.get("expiry_date")) and
+                valid_pair(x.get("manufactured"),x.get("expiry")) and day(b.get("expiry_date"))!=x.get("expiry"),
             expiry=b.get("expiry_date"),
             manufactured=b.get("mfg_date"),
             free=b.get("free"),
@@ -450,7 +468,7 @@ def inbox(request: Request, before: int = 0, q: str = ""):
     actor = access(request, "invoice_edit")
     with db() as c:
         records = rows(c, """SELECT id,filename,created,invoice,payload FROM appointment
-            WHERE actor=? AND (?=0 OR id<?)
+            WHERE actor=? AND id NOT IN (SELECT id FROM rejected_asn) AND (?=0 OR id<?)
             AND (instr(lower(filename),lower(?)) OR instr(lower(payload),lower(?)))
             ORDER BY id DESC LIMIT 51""", (actor, before, before, q[:120], q[:120]))
     return {"more": len(records)>50, "records": [
@@ -464,7 +482,7 @@ def inspect(key: int, v: dict, request: Request, confirm: str = ""):
     with db() as c:
         c.execute("BEGIN IMMEDIATE")
         doc = c.execute(
-            "SELECT * FROM appointment WHERE id=? AND actor=? AND invoice IS NULL", (key, actor)
+            "SELECT * FROM appointment WHERE id=? AND actor=? AND invoice IS NULL AND id NOT IN (SELECT id FROM rejected_asn)", (key, actor)
         ).fetchone()
         check(doc)
         source = json.loads(doc["payload"])
@@ -684,59 +702,6 @@ def locate(v: dict):
     return {"ok": True}
 
 
-@app.post("/api/follow/stock/inbound")
-def incoming(v: dict, request: Request):
-    actor = request.state.user["username"]
-    with db() as c:
-        c.execute("BEGIN IMMEDIATE")
-        key = v.get("id")
-        v["warehouse"] = "Sial"
-        if not key:
-            check(
-                v["origin"].strip()
-                and v["warehouse"].strip()
-                and int(v["qty"]) > 0
-                and c.execute("SELECT 1 FROM items WHERE code=?", (v["sku"],)).fetchone(),
-                "sku",
-            )
-            key = c.execute(
-                "INSERT INTO inbound(origin,warehouse,sku,qty) VALUES(?,?,?,?)",
-                (v["origin"], v["warehouse"].strip(), v["sku"], int(v["qty"])),
-            ).lastrowid
-        r = c.execute("SELECT * FROM inbound WHERE id=?", (key,)).fetchone()
-        check(r and r["received"] < r["qty"])
-        if v.get("batch"):
-            b = c.execute(
-                "SELECT * FROM batches WHERE item_code=? AND batch_no=?",
-                (r["sku"], v["batch"]),
-            ).fetchone()
-            check(b, "batch")
-            q = int(v["qty"])
-            check(0 < q <= r["qty"] - r["received"] and int(v["previous"]) == r["received"], "balance")
-            c.execute("UPDATE inbound SET received=received+? WHERE id=?", (q, key))
-            c.execute("UPDATE batches SET quantity=quantity+? WHERE id=?", (q, b["id"]))
-            c.execute("INSERT INTO movements(batch_id,quantity,type) VALUES(?,?,'inbound')", (b["id"], q))
-            c.execute(
-                "INSERT INTO arrival(inbound_id,batch,qty,actor) VALUES(?,?,?,?)", (key, b["id"], q, actor)
-            )
-        else:
-            check(
-                v["source"].strip()
-                and (
-                    v["state"] == "awaiting"
-                    and not v["day"]
-                    or v["state"] in ("confirmed", "estimated")
-                    and day(v["day"])
-                ),
-                "dates",
-            )
-            c.execute(
-                "INSERT INTO eta(inbound_id,day,state,source,actor) VALUES(?,?,?,?,?)",
-                (key, v["day"], v["state"], v["source"], actor),
-            )
-    return {"id": key}
-
-
 def forecast(lines, batches, inbound, today):
     # Consume each free piece once, in PO due order. Past unreceived ETAs need reconfirmation.
     pools = defaultdict(list)
@@ -792,11 +757,7 @@ def overview(request: Request):
         c.execute("BEGIN")
         lines, batches = balances(c)
         if full or rights & {"inventory_view", "inventory_edit"}:
-            incoming = rows(c, "SELECT * FROM inbound")
-            for r in incoming:
-                r["history"] = rows(c, "SELECT * FROM eta WHERE inbound_id=? ORDER BY id DESC", (r["id"],))
-                for k in ("day", "state", "source"):
-                    r[k] = r["history"][0][k]
+            incoming = []
             result.update(inbound=incoming, batches=batches)
             if full or rights & {"pos_view", "pos_edit", "invoice_edit"}:
                 result["risk"] = forecast(lines, batches, incoming, today)

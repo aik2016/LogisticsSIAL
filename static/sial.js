@@ -67,7 +67,7 @@ function missingProof(){
  const docs=new Set((data.documents||[]).map(d=>d.po_id+':'+String(d.document_type).toUpperCase()));
  return data.pos.flatMap(p=>{
   const address=[p.address,p.address_ar].filter(Boolean).join(' ').trim();
-  if(!(p.delivered_qty>0)||!String(p.number).startsWith('300')||!address||/nupco|نوبكو/i.test(address))return [];
+  if(p.historical_only||p.archived||p.status==="cancelled"||!(p.delivered_qty>0)||!String(p.number).startsWith('300')||!address||/nupco|نوبكو/i.test(address))return [];
   const kind=p.is_ngh?'MRR':'RCV';
   return docs.has(p.id+':'+kind)?[]:[{...p,kind,destination:p.customer||address}];
  });
@@ -76,22 +76,22 @@ function openQueue(id){
  const node=document.querySelector(id);if(!node)return;
  node.open=true;node.scrollIntoView({block:'start',behavior:'smooth'});
 }
-function weeklyPage(){reportSection='weekly';go('reports')}
+function weeklyPage(){travel(()=>{reportSection='weekly';opGo('reports')})}
 const classicControl=controlView;
 controlView=function(){
  classicControl();
  const main=document.querySelector('.main'),title=main?.querySelector('.page-title');
  if(!title)return;
  title.querySelector('h2').textContent=tr('control');
- const pending=missingProof(),short=main.querySelector('.shortage-strip');
+ const pending=missingProof();
  const cards=[
   [tr('open'),priorityCount('all'),'package',"showPriority('all',true)"],
   [priorityLabels().urgent,priorityCount('urgent'),'clock',"showPriority('urgent',true)"],
   [loc('Missing receipts','مستندات الاستلام'),pending.length,'file-text',"openQueue('#proof-list')"]
  ];
- if(can('inventory_edit')||can('invoice_edit')){
-  const count=new Set(Array.from(short?.querySelectorAll('tbody tr')||[],r=>r.cells[1]?.textContent).filter(Boolean)).size;
-  cards.push([loc('Stock shortages','نقص المخزون'),count,'boxes',short?"openQueue('.shortage-strip')":"go('inventory')"]);
+ if(can('inventory_view')||can('inventory_edit')){
+  const count=new Set(stockNeeds().filter(x=>x.gap).map(x=>x.item)).size;
+  cards.push([loc('Stock shortages','نقص المخزون'),count,'boxes',"openShortages()"]);
  }
  const ar=lang==='ar';
  const date=new Date().toLocaleDateString(ar?'ar-SA-u-ca-gregory':'en-GB',{weekday:'long',day:'numeric',month:'long',year:'numeric',timeZone:'Asia/Riyadh'});

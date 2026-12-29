@@ -22,10 +22,13 @@ function releaseReport(main,k){
 function weekModel(r,t=loc,number=fmt){
  const groups=[
   ['del',t('Deliveries','التسليمات'),r.deliveries,x=>[x.po,x.item,number(x.qty),x.price,x.amount]],
-  ['orders',t('New purchase orders','أوامر الشراء الجديدة'),r.orders,x=>[x.po,x.address||x.region,r.details.filter(d=>d.po===x.po).map(d=>d.item+' × '+number(d.qty)).join(' · '),x.value]],
+  ['orders',t('POs by issue date','الأوامر حسب الإصدار'),r.orders,x=>[x.po,x.address||x.region,r.details.filter(d=>d.po===x.po).map(d=>d.item+' × '+number(d.qty)).join(' · '),x.value]],
   ['uploads',t('GR invoice uploads','رفع فواتير الاستلام'),r.invoiceChecks||[],x=>[x.po,x.gr,x.invoice,invoiceAnswerLabel(x.answer,t),x.sap?'NUPCO #'+x.sap:'']],
   ['gr',t('Goods receipts','إشعارات الاستلام'),r.receipts,x=>[x.gr,x.po,x.invoice,x.day]],
-  ['asns',t('ASNs updated','إشعارات الشحن المحدثة'),r.activity.asns,x=>[x.asn,x.po]],
+  ['asns',t('ASNs accepted','الإشعارات المعتمدة'),(r.accepted||[]).filter(x=>x.ASN),x=>[x.ASN,x.PO,x.Line,x.SKU,x.Name!==x.SKU?x.Name:'',number(x.Quantity),x.Delivery,x.Destination]],
+  ['added',t('POs added','الأوامر المضافة'),(r.accepted||[]).filter(x=>x.Event==='PO'),x=>[x.PO,x.Line,x.SKU,x.Name!==x.SKU?x.Name:'',number(x.Ordered),x.Due,x.Destination,x.Amount]],
+  ['amended',t('PO changes','تعديلات الأوامر'),(r.accepted||[]).filter(x=>x.Event==='Revision'),x=>[x.PO,x.Line,x.Change,x.Old,x.New]],
+  ['adjustments',t('Stock to verify','مخزون للتحقق'),r.adjustments||[],x=>[x.sku,x.batch,x.quantity,x.asn]],
   ['created',t('New issues','المشكلات الجديدة'),r.activity.created||[],x=>[x.po,x.remarks]],
   ['proof',t('Receiving documents','مستندات الاستلام'),missingProof(),x=>[x.number,x.destination,x.kind]],
   ['issues',t('Unresolved problems','المشكلات المفتوحة'),can('issue_edit')?problemData.problems.filter(p=>p.status!=='resolved'):[],x=>[x.po_number,x.remarks,problemVocabulary.status[x.status]?t(...problemVocabulary.status[x.status]):x.status]],
@@ -69,9 +72,9 @@ async function drawOdoo(host,file,review){
  const labels=ar?['الصنف','الدفعة','الإنتاج','الانتهاء','سيال','أودو','الفرق','المحجوز','الحالة']:['Item','Batch','Mfg','Expiry','Sial','Odoo','Difference','Reserved','Status'];
  const states={'New batch':'دفعة جديدة',Change:'تعديل',Match:'مطابق','Missing in Odoo':'غائب من أودو','Unknown item':'صنف غير معروف','Below reserved':'أقل من المحجوز','Date conflict':'تعارض التواريخ'};
  const rows=r.rows.map((x,i)=>{
- const ok=['New batch','Change'].includes(x.state);
+ const ok=['New batch','Change'].includes(x.state)||!!(x.adjustment&&x.state==='Match');
  const delta=x.qty===null?null:x.qty-(x.old??0);
- return {i,ok,group:ok?'changes':x.state==='Match'?'match':'blocked',values:[x.item,x.batch,x.mfg,x.expiry,x.old,x.qty,delta,x.reserved,ar?states[x.state]:x.state]}
+ return {i,ok,group:ok?'changes':x.state==='Match'?'match':'blocked',values:[x.item,x.batch,x.mfg,x.expiry,x.old,x.qty,delta,x.reserved,(ar?states[x.state]:x.state)+(x.adjustment?' · ASN +'+fmt(x.adjustment):'')]}
  });
  const eligible=rows.filter(x=>x.ok),selected=new Set();
  const groups={changes:loc('Changes','التعديلات'),blocked:loc('Check','للمراجعة'),match:loc('Matched','المطابق'),all:loc('All','الكل')};

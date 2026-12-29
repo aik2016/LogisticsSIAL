@@ -29,6 +29,10 @@ with db() as c:
     CREATE TABLE IF NOT EXISTS receipt_note(invoice INTEGER PRIMARY KEY REFERENCES invoices(id),actor TEXT,note TEXT,received TEXT);
     CREATE TABLE IF NOT EXISTS receipt_part(invoice INTEGER PRIMARY KEY REFERENCES invoices(id),parent INTEGER REFERENCES invoices(id));
     CREATE TABLE IF NOT EXISTS receipt_gr(invoice INTEGER PRIMARY KEY REFERENCES invoices(id), document INTEGER UNIQUE REFERENCES po_documents(id));
+    CREATE TABLE IF NOT EXISTS asn_stock_adjustment(
+        id INTEGER PRIMARY KEY, appointment INTEGER REFERENCES appointment(id),sku TEXT,batch TEXT,
+        quantity INTEGER,actor TEXT,asn TEXT,po TEXT,created TEXT DEFAULT CURRENT_TIMESTAMP,
+        reconciled TEXT,review TEXT,UNIQUE(appointment,sku,batch));
     CREATE TABLE IF NOT EXISTS batch_date_review(appointment_id INTEGER, batch_id INTEGER, actor TEXT, reviewed_at TEXT DEFAULT CURRENT_TIMESTAMP, before_dates TEXT, after_dates TEXT);
     CREATE TABLE IF NOT EXISTS location(kind TEXT,entity INTEGER,warehouse TEXT,PRIMARY KEY(kind,entity));
     CREATE TABLE IF NOT EXISTS inbound(id INTEGER PRIMARY KEY,origin TEXT,warehouse TEXT,sku TEXT REFERENCES items(code),qty INTEGER,received INTEGER DEFAULT 0);
@@ -198,7 +202,10 @@ async def read(file: UploadFile, request: Request):
     content = await file.read(16000001)
     check(0 < len(content) <= 16000000 and content.startswith(b"%PDF-"), "pdf")
     try:
-        parsed = documents(await run_in_threadpool(extract_text, content))
+        text=await run_in_threadpool(extract_text, content)
+        from goods_receipt import parse
+        if parse(text):return dict(receipt=True)
+        parsed = documents(text)
     except (ValueError, RuntimeError, HTTPException):
         parsed = [extract("")]
     return stage_asns(parsed,content,file.filename,request)
@@ -507,6 +514,39 @@ def inbox(request: Request, before: int = 0, q: str = ""):
          "saved": row["invoice"], "uploaded": row["created"]} for row in records[:50]]}
 
 
+@app.get("/api/inventory/asn-adjustments")
+def adjustments(request:Request):
+    access(request,'inventory_edit','inventory_view')
+    with db() as c:
+        return rows(c,'SELECT * FROM asn_stock_adjustment WHERE reconciled IS NULL ORDER BY id DESC')
+
+def shortage_plan(c,v):
+    demand=defaultdict(int)
+    dates={}
+    for lot in v['lots']:
+        k=lot['sku'],lot['batch']
+        pair=lot.get('manufactured'),lot.get('expiry')
+        if not all(k) or not valid_pair(*pair,settings(c)['shelfYears']) or dates.setdefault(k,pair)!=pair:
+            return []
+        demand[k]+=int(lot['qty'])
+    stock={(b['item_code'],b['batch_no']):b for b in balances(c)[1]}
+    plan=[]
+    for (sku,batch),qty in demand.items():
+        b=stock.get((sku,batch))
+        free=b['free'] if b else 0
+        if free<0:return []
+        if qty>free:
+            made,expires=dates[sku,batch]
+            plan.append(dict(sku=sku,batch=batch,need=qty,free=free,add=qty-free,new=b is None,
+                             manufactured=made,expiry=expires))
+    return plan
+
+def add_missing(c,plan):
+    for x in plan:
+        c.execute("""INSERT INTO batches(item_code,batch_no,quantity,mfg_date,expiry_date)
+            VALUES(:sku,:batch,:add,:manufactured,:expiry)
+            ON CONFLICT(item_code,batch_no) DO UPDATE SET quantity=quantity+:add""",x)
+
 @app.post("/api/follow/check/{key}")
 def inspect(key: int, v: dict, request: Request, confirm: str = ""):
     actor = request.state.user["username"]
@@ -536,6 +576,7 @@ def inspect(key: int, v: dict, request: Request, confirm: str = ""):
             for k in ("sku", "line", "batch", "expiry", "manufactured"):
                 check(isinstance(lot.get(k, ""), str), k)
                 lot[k] = lot.get(k, "").strip()
+        approved_plan=v.get("adjustment")
         # Only persisted review fields form the immutable shipment history.
         v = {
             k: v[k]
@@ -559,6 +600,26 @@ def inspect(key: int, v: dict, request: Request, confirm: str = ""):
         )):
             require_action(c, request, "edit")
         result = evaluate(c, v, doc)
+        applied=[]
+        if primary(request.state.user) and result['kind']=='review' and set(result['issues'])<={'stock','batch'}:
+            # Run every normal booking check against the proposed stock before offering it.
+            import copy
+            plan=shortage_plan(c,v)
+            if plan:
+                c.execute('SAVEPOINT proposed')
+                add_missing(c,plan)
+                trial=copy.deepcopy(v)
+                candidate=evaluate(c,trial,doc)
+                eligible=candidate['kind'] in ('new','partial')
+                if confirm=='adjust' and eligible:
+                    check(plan==approved_plan,'Stock changed. Recheck the ASN.')
+                    applied=plan
+                    v,result=trial,candidate
+                    confirm=result['kind']
+                else:
+                    c.execute('ROLLBACK TO proposed')
+                    if eligible:result['adjustment']=plan
+                c.execute('RELEASE proposed')
         auto = bool(status_key(source) == "approved" and source.get("auto_eligible") and not conflicts(source)
                     and result["kind"] in ("new", "partial")
                     and all(x.get("manufactured") and x.get("line") for x in source["lots"]))
@@ -618,6 +679,12 @@ def inspect(key: int, v: dict, request: Request, confirm: str = ""):
             (iid, json.dumps(v), key),
         )
         from summaries import operational
+        for x in applied:
+            c.execute("""INSERT INTO asn_stock_adjustment(appointment,sku,batch,quantity,actor,asn,po)
+                VALUES(?,?,?,?,?,?,?)""",(key,x['sku'],x['batch'],x['add'],actor,v['asn'],v['po']))
+            c.execute("""INSERT INTO movements(batch_id,invoice_id,quantity,type)
+                SELECT id,?,?,'ASN stock correction' FROM batches WHERE item_code=? AND batch_no=?""",
+                (iid,x['add'],x['sku'],x['batch']))
         operational(c,doc['digest'],actor,v['po'],confirm,asn=v)
         return dict(saved=iid)
 

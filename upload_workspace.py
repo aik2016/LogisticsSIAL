@@ -140,7 +140,7 @@ async def preview_upload(request:Request,file:UploadFile=File(...), route:bool=F
             kind="PO"
         if re.search(r'payment\s+advice|payment\s+document.*invoice|20\d\d\s+\d{10}\s+\d{10}\s+\d{10}',text,re.I):kind='payment'
         elif re.search(r'ticket\s*(id|details)|sada.nupco.com/tickets',text,re.I):kind='SADA'
-        elif goods_receipt.parse(text) or filename.upper().startswith('GR_ACK'):kind='GR'
+        if goods_receipt.parse(text) or (kind in ('','ASN','Other','GR') and re.match(r'^(?:ASN[ _-]+)?GR[ _-]*ACK',filename,re.I)):kind='GR'
         if route and content.startswith(b"%PDF-") and kind=="ASN":
             from followup import stage_asns, documents
             account=request.state.user

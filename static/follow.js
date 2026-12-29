@@ -535,6 +535,8 @@
           ? say('Approve in Sial to reserve stock. NUPCO status stays unchanged.', 'اعتمد في سيال لحجز المخزون. تبقى حالة نوبكو كما هي.')
           : issues.map(reason).map(esc).join(' · ') || say('Recheck to validate changes.', 'أعد الفحص للتحقق من التعديلات.');
     const actions = [];
+    if(!editingHere&&r.adjustment&&isOwner())actions.push(action(say('Resolve shortage','معالجة النقص'),'resolve('+i+')','primary'));
+    if(!originals.has(s)&&/^(?:ASN[ _-]+)?GR[ _-]*ACK/i.test(s.name||''))actions.push(action(say('Review as GR','مراجعة كاستلام'),'asReceipt('+i+')','secondary'));
     if (!s.saved && !duplicate) {
       if (canEdit) {
         const editLabel = r.checks?.some(x=>x.bad_asn) ? say('Correct ASN','تصحيح الإشعار') : say('Edit','تعديل');
@@ -575,7 +577,7 @@
       b(s.invoice) +
       (s.status ? ' · NUPCO ' + b(s.status) : '') +
       '</div>' +
-      rows +
+      (s.lots.length>1&&!editingHere?'<details class="lots6"><summary>'+say('Item lines','بنود الأصناف')+' · '+s.lots.length+'　'+fmt(s.lots.reduce((n,x)=>n+Number(x.qty||0),0))+' '+say('pcs','قطعة')+'</summary>'+rows+'</details>':rows) +
       (change
         ? '<div class="asn-old">' +
           say('Current booking', 'الحجز الحالي') +
@@ -671,6 +673,7 @@
     const el = document.querySelector('#fq');
     if(el){
       el.innerHTML=review();
+      desk6.decorate(el,chosen,queue,busy);
       const banner=el.querySelector('.asn-banner');
       banner.ondragover=e=>e.preventDefault();
       banner.ondrop=e=>{e.preventDefault();read(e.dataTransfer)};
@@ -749,9 +752,10 @@
     }
     if(kind==='payment'&&!/\.xlsx$/i.test(file.name))throw Error(say('Choose an Excel file (.xlsx)','اختر ملف إكسل'));
     const pdf=/\.pdf$/i.test(file.name);
-    const response=kind==='ASN'&&pdf&&can('invoice_edit')
+    let response=kind==='ASN'&&pdf&&can('invoice_edit')&&!/^(?:ASN[ _-]+)?GR[ _-]*ACK/i.test(file.name)
       ?{shipment:await api('follow/read','POST',fd)}
       :await api('uploads/preview'+(!kind&&can('invoice_edit')?'?route=true':'?dedup=true'),'POST',fd);
+    if(response.shipment?.receipt)response=await api('uploads/preview?dedup=true','POST',fd);
     if(response.duplicate||response.state==='completed')return [{duplicatePO:response.po_id,duplicate:true,name:file.name}];
     if(response.shipment){
       const {others,...first}=response.shipment;
@@ -759,7 +763,7 @@
       for(const row of records){row.name=file.name;await checkRow(row)}
       return records;
     }
-    const type=response.kind==='odoo'?'odoo':kind||(response.kind==='PO'&&user.is_admin&&/following\s+changes\s+are\s+done\s+in\s+po/i.test(response.text)?'revision':response.kind);
+    const type=response.kind==='odoo'?'odoo':response.kind==='GR'&&kind==='ASN'?'GR':(response.kind==='PO'&&user.is_admin&&/following\s+changes\s+are\s+done\s+in\s+po/i.test(response.text)?'revision':kind||response.kind);
     return [{doc:response,type:Object.hasOwn(types(),type)&&(books.includes(type)===response.workbook)?type:''}];
   }
   async function changeType(i,kind){
@@ -806,8 +810,9 @@
     delete s.error;
     const old = s.result;
     try {
-      const r = await api('follow/check/' + s.id + (approve ? '?confirm=' + (approve==='auto'?'automatic':old.kind) : ''), 'POST', {
+      const r = await api('follow/check/' + s.id + (approve ? '?confirm=' + (approve==='auto'?'automatic':approve==='adjust'?'adjust':old.kind) : ''), 'POST', {
         ...s,
+        adjustment: approve==='adjust'?old.adjustment:undefined,
         previous: old?.previous,
         version: old?.version,
       });
@@ -836,7 +841,9 @@
       for (const s of list) await checkRow(s, true);
       for (const s of queue) if (s.id && !s.saved && !s.error) await checkRow(s);
       scheduleRows = null;
+      const y=scrollY;
       await refresh();
+      if(view==='imports'){scrollTo(0,y);const done=list.filter(s=>s.saved);if(done.length)desk6.receipt(done.map(s=>s.po))}
     } finally {
       busy = false;
       draw();
@@ -952,7 +959,7 @@
     history:historyPage,
     activeIds:()=>queue.map(x=>x.doc?.id),
     currentFilter:()=>filter,restoreFilter:x=>filter=x,
-    choose(value){chosen=value;const f=document.querySelector('#fq input[type=file]');if(f)f.accept=value==='payment'?'.xlsx':'.pdf,.jpg,.jpeg,.png,.xlsx,.eml'},
+    choose(value){if(busy)return;chosen=value;draw();const f=document.querySelector('#fq input[type=file]');if(f)f.accept=value==='payment'?'.xlsx':'.pdf,.jpg,.jpeg,.png,.xlsx,.eml'},
     changeType,openDoc,
     completeUpload(id){
       for(let i=queue.length-1;i>=0;i--){
@@ -988,6 +995,31 @@
       s.lots=s.lots.filter((x,n)=>!s.result.excluded.includes(n));await checkRow(s);draw()
     },
     approve,
+    async asReceipt(i){
+      if(busy)return;
+      const s=queue[i];
+      try{
+        const res=await fetch('/api/follow/file/'+s.id);
+        if(!res.ok)throw Error(s.name);
+        const file=new File([await res.blob()],s.name,{type:'application/pdf'});
+        originals.set(s,file);await changeType(i,'GR')
+      }catch(e){toast(e.message)}
+    },
+    resolve(i){
+      const s=queue[i],plan=s.result.adjustment;
+      if(!isOwner()||busy||!plan)return;
+      desk6.resolve(s,plan,async()=>{
+        if(busy||queue[i]!==s||plan!==s.result.adjustment)return;
+        busy=true;
+        try{
+          await checkRow(s,'adjust');
+          if(s.saved){
+            for(const other of queue)if(other.id&&!other.saved&&!other.error)await checkRow(other);
+            await refresh();desk6.receipt([s.po])
+          }else toast(s.error||say('Recheck the ASN','أعد الفحص'))
+        }finally{busy=false;draw()}
+      })
+    },
     recheck,
     async reject(i){
       if(busy||!confirm(say('Reject this entire ASN in Sial? No stock will be reserved.','رفض الإشعار بالكامل في سيال دون حجز المخزون؟')))return;

@@ -42,7 +42,7 @@ adminView=function(){oldAdminView();const main=document.querySelector('main');ma
 let uploadTarget=null,uploadCurrent=null,uploadSuggestedKind=null;
 function openUploadCenter(poId=null,kind=null){uploadTarget=poId;uploadSuggestedKind=kind;view='imports';selectedPO=null;importsView()}
 importsView=function(){
- shell(`<section id="fq" class="follow asn-inbox"></section><div id="upload-review"></div><details class="card upload-history-panel"><summary>${bilingual("Pending reviews","بانتظار المراجعة")}</summary><div id="upload-history"></div></details>`,tr('imports'),'Review once. Update the right record.');
+ shell(`<section id="fq" class="follow asn-inbox"></section><div id="upload-review"></div><details class="card upload-history-panel"><summary>${bilingual("Pending reviews","بانتظار المراجعة")}</summary><div id="upload-history"></div></details>`,tr('imports'),bilingual('Choose a document or drop mixed files below.','اختر نوع المستند أو اسحب الملفات هنا.'));
  loadUploadHistory();
 };
 function uploadHistoryResult(r){

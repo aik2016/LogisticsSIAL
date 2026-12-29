@@ -30,7 +30,7 @@ function pdfPages(pages,name){
  write('trailer\n<< /Size '+offsets.length+' /Root 1 0 R >>\nstartxref\n'+xref+'\n%%EOF\n');
  saveFile(new Blob(chunks,{type:'application/pdf'}),name+'.pdf')
 }
-const face=' "Avenir Next", "Segoe UI", Tahoma, sans-serif';
+const face=' Inter, Cairo, "Avenir Next", "Segoe UI", Tahoma, sans-serif';
 
 function briefDates(start,end,locale){
  const date=new Intl.DateTimeFormat(locale==='ar'?'ar-SA-u-ca-gregory-nu-latn':'en-GB',
@@ -76,9 +76,9 @@ function executive(r,groups,hidden,mode,locale){
  const cash=(a,k)=>'SAR '+sum(a,k).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})+(incomplete(a,k)?' *':'');
  const ids=new Set(orders.map(x=>x.po)),ordered=r.details.filter(d=>ids.has(d.po));
  const cards=[
-  [orders.length,t('New POs','أوامر جديدة')],
+  [new Set(list('added').map(x=>x.PO)).size,t('POs added','أوامر مضافة')],
   [new Set(del.map(x=>x.po)).size,t('POs delivered','أوامر مسلمة')],
-  [list('asns').length,t('ASNs updated','إشعارات شحن محدثة')],
+  [new Set(list('asns').map(x=>x.ASN)).size,t('ASNs accepted','إشعارات معتمدة')],
   [list('gr').length,t('GRs issued','إشعارات استلام صادرة')],
   [list('created').length,t('New issues','مشكلات جديدة')],
   [issues.length,t('Unresolved','غير محلولة'),true]
@@ -110,9 +110,9 @@ function executive(r,groups,hidden,mode,locale){
   line(['MRR','RCV'].map(k=>[k,proof.filter(x=>x.kind===k).length]).filter(([,n])=>n).map(([k,n])=>k+'   '+number(n)).join('      /      '));
   y+=12
  }
- function bars(a,title,values,k){
+ function bars(a,title,values,k,subtitle){
   if(!a.length)return;
-  heading(title,cash(values,k));const items=new Map();
+  heading(title,subtitle??cash(values,k));const items=new Map();
   for(const x of a)items.set(x.item,(items.get(x.item)||0)+Number(x.qty));
   const max=Math.max(...items.values(),1);
   for(const [item,n] of [...items].sort((a,b)=>b[1]-a[1])){
@@ -120,15 +120,23 @@ function executive(r,groups,hidden,mode,locale){
    text(item,48,y+20,18,ink,170);box(235,y+6,448,13,'#e8f3ed',6);box(235,y+6,448*n/max,13,green,6);text(number(n),710,y+21,19,ink,140);y+=35
   }
   line(number(sum(a,'qty'))+' '+t('pieces','قطعة'));
-  if(incomplete(values,k))line(t('* Unpriced lines excluded','* لا تشمل القيمة البنود غير المسعّرة'),red);
+  if(!subtitle&&incomplete(values,k))line(t('* Unpriced lines excluded','* لا تشمل القيمة البنود غير المسعّرة'),red);
   y+=12
  }
  bars(del,t('Delivered items','الأصناف المسلمة'),del,'amount');
- bars(ordered,t('New orders','الأوامر الجديدة'),orders,'value');
+ const added=list('added'),asns=list('asns'),changes=list('amended'),stock=list('adjustments');
+ bars(added.map(x=>({item:x.SKU,qty:x.Ordered})),t('POs added this week','الأوامر المضافة هذا الأسبوع'),added,'Amount');
+ bars(asns.map(x=>({item:x.SKU,qty:x.Quantity})),t('ASN quantities','كميات الشحن'),[],null,number(new Set(asns.map(x=>x.ASN)).size)+' ASN');
+ if(changes.length){
+  heading(t('Amended orders','الأوامر المعدّلة'),number(new Set(changes.map(x=>x.PO)).size));
+  line(t('Net change in pieces','صافي التغيير بالقطع')+'  '+number(sum(changes,'New')-sum(changes,'Old')))
+ }
+ if(stock.length)line(t('Stock to verify today','مخزون للتحقق اليوم')+'  ·  '+number(sum(stock,'quantity'))+' '+t('pieces','قطعة'),red);
+ bars(ordered,t('POs by issue date','حسب تاريخ الإصدار'),orders,'value');
  section('team');
- if(mode==='detail')for(const id of ['del','orders','gr','uploads','asns','created','proof'])section(id);
+ if(mode==='detail')for(const id of ['del','orders','gr','uploads','asns','added','amended','adjustments','created','proof'])section(id);
  else if(hidden.has('summary')){
-  for(const id of ['asns','gr','created'])if(list(id).length)heading(labels.get(id).title,list(id).length)
+  for(const id of ['gr','created'])if(list(id).length)heading(labels.get(id).title,list(id).length)
  }
  for(let i=0;i<pages.length;i++){c=pages[i].getContext('2d');text((i+1)+' / '+pages.length,776,1245,16)}
  return pages
@@ -142,12 +150,12 @@ async function drawWeek(week='',live=false,rolling=false){
  const q=new URLSearchParams({ar:reportLang==='ar',live,rolling});if(week)q.set('week',week);
  const wait=document.createElement('progress');host.replaceChildren(wait);
  try{
-  const r=await api('reports/weekly?'+q);if(!wait.isConnected)return;
+  const r=await api('reports/weekly?'+q);await document.fonts.ready;if(!wait.isConnected)return;
   const groups=weekModel(r),team=groups.find(g=>g.id==='team');
   // Private staff entries require an explicit selection for each report.
   team?.rows.forEach((x,i)=>team.omit.add(i));
   const optionsList=[{title:loc('Summary','الملخص'),id:'summary',rows:[]},...groups];
-  const defaults=()=>new Set(optionsList.filter(g=>!config.sections.includes(g.id)).map(g=>g.id));
+  const defaults=()=>new Set(optionsList.filter(g=>!config.sections.includes(g.id)||g.id==='orders'&&config.sections.includes('added')&&r.accepted?.some(x=>x.Event==='PO')).map(g=>g.id));
   const key='sial-brief:'+user.username;
   let hidden=defaults(),pages=[];
   try{

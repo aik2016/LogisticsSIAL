@@ -185,7 +185,7 @@ reportView=function(){
 const baseOperationsShell=shell;
 shell=function(content,title,subtitle){
  const uploads=['imports','library','shipments','runs'].includes(view);
- if(uploads)content=uploadTabs()+content;
+ if(uploads&&view!=='imports')content=uploadTabs()+content;
  if(view==='inventory')content=pickPanel()+content;
  if(view==='open'&&selectedPO&&can('accounting_edit'))content+=`<details class="card" id="ledger"><summary>${loc('Payment history','سجل الدفعات')}</summary><section></section></details>`;
  if(view==='control'&&user.role!=='warehouse'){

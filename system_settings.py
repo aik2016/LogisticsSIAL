@@ -6,7 +6,7 @@ from fastapi import Request, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from app import app, db, rows
 
-SECTIONS = ['summary','del','orders','gr','proof','issues','stock','notes','plans','asns','created','team','uploads']
+SECTIONS = ['summary','del','orders','gr','proof','issues','stock','notes','plans','asns','created','team','uploads','added','amended','adjustments']
 NAV = ['reports','nup','mail','search','ngh','open','inventory','imports','tasks','merge']
 CARDS = ['orders','overdue','documents','shortages']
 EVENTS = ['orders','bookings','documents','inventory','problems','tasks','accounts','other','overdue','missing','low']
@@ -78,7 +78,11 @@ with db() as c:
 
 def latest(c):
     r=c.execute('SELECT id,snapshot FROM settings_log ORDER BY id DESC LIMIT 1').fetchone()
-    return (r[0],{**Preferences().model_dump(),**json.loads(r[1])}) if r else (0,Preferences().model_dump())
+    defaults=Preferences().model_dump()
+    if not r:return 0,defaults
+    saved=json.loads(r[1])
+    if saved.get('sections')==SECTIONS[:-3]:saved['sections']=SECTIONS
+    return r[0],{**defaults,**saved}
 
 def settings(c=None):
     if c is not None:return latest(c)[1]

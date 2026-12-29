@@ -130,13 +130,14 @@ def compare_stock(c,source,suffix='E'):
     existing={(b['item_code'],b['batch_no']):b for b in balances(c)[1] if b['batch_no'].endswith(suffix)}
     items={r[0] for r in c.execute('SELECT code FROM items')}
     result=[]
+    pending={(x[0],x[1]):x[2] for x in c.execute('SELECT sku,batch,sum(quantity) FROM asn_stock_adjustment WHERE reconciled IS NULL GROUP BY sku,batch')}
     for key in sorted(existing.keys()|source.keys()):
         b=existing.get(key)
         v=source.get(key)
         old=b['quantity'] if b else None
         reserved=old-b['free'] if b else 0
         state='Missing in Odoo' if not v else 'Unknown item' if key[0] not in items else 'Below reserved' if v['qty']<reserved else 'New batch' if not b else 'Date conflict' if (b['mfg_date'] and b['mfg_date']!=v['mfg']) or (b['expiry_date'] and b['expiry_date']!=v['expiry']) else 'Match' if old==v['qty'] else 'Change'
-        result.append(dict(item=key[0],batch=key[1],old=old,reserved=reserved,state=state,**{k:(v or {}).get(k) for k in ('mfg','expiry','qty')}))
+        result.append(dict(item=key[0],batch=key[1],old=old,reserved=reserved,state=state,adjustment=pending.get(key,0),**{k:(v or {}).get(k) for k in ('mfg','expiry','qty')}))
     return result
 
 def odoo_scope(prefs):
@@ -184,10 +185,15 @@ def approve_stock(token:str,request:Request,selected:list[int]):
         source={(x['item'],x['batch']):x for x in data if x['qty'] is not None}
         check(data==compare_stock(c,source,scope['suffix']),'Stock changed. Compare again.')
         for i in set(selected):
-            check(0<=i<len(data) and data[i]['state'] in ('Change','New batch'),'Review blocked rows')
+            check(0<=i<len(data) and data[i]['state'] in ('Change','New batch') or (0<=i<len(data) and data[i]['state']=='Match' and data[i]['adjustment']),'Review blocked rows')
             x=data[i]
             c.execute("""INSERT INTO batches(item_code,batch_no,mfg_date,expiry_date,quantity) VALUES(:item,:batch,:mfg,:expiry,:qty)
             ON CONFLICT(item_code,batch_no) DO UPDATE SET quantity=excluded.quantity""",x)
+        for index,x in enumerate(data):
+            if index in selected:
+                c.execute("""UPDATE asn_stock_adjustment SET reconciled=CURRENT_TIMESTAMP, review=?
+                    WHERE sku=? AND batch=? AND reconciled IS NULL AND created<=?""",
+                    (token,x['item'],x['batch'],s['created']))
         c.execute("UPDATE stock_review SET applied=? WHERE token=?",(json.dumps(dict(time=datetime.now(timezone.utc).isoformat(),rows=selected)),token))
         c.execute("UPDATE upload_reviews SET kind='odoo',state='completed',result=? WHERE sha256=? AND state!='completed' AND deleted_at IS NULL",
                   (f'Odoo · {len(set(selected))} batches updated',s['digest']))
@@ -425,6 +431,9 @@ def weekly_report(request:Request,week:date|None=None,live:bool=False,ar:bool|No
         saved=c.execute('SELECT * FROM weekly_archive WHERE week=?',(str(start),)).fetchone()
         report=json.loads(saved['content']) if saved and not live else weekly(c,start)
         from team_log import activity
+        from summaries import accepted
+        approved=accepted(c,str(start),report['end'])
+        adjustments=rows(c,"SELECT sku,batch,quantity,asn FROM asn_stock_adjustment WHERE reconciled IS NULL ORDER BY id")
         checks=invoice_checks(c,report['receipts'])
         tables=weekly_tables(report,ar)
         if checks:
@@ -433,7 +442,17 @@ def weekly_report(request:Request,week:date|None=None,live:bool=False,ar:bool|No
               ['أمر الشراء','إشعار الاستلام','الفاتورة','رقم فاتورة نوبكو المطابق','إجابة المسؤول الحالية'] if ar else
               ['PO','GR','Invoice','Matched NUPCO invoice','Current admin answer'],
               *[[x['po'],x['gr'],x['invoice'],x['sap'],answers[x['answer']]] for x in checks]]
-        return dict(**report,invoiceChecks=checks,activity=activity(c,start,request.state.user,include_team=config['daily']),
+        for kind,title,subset in [
+            ('asn','إشعارات الشحن المعتمدة' if ar else 'Accepted ASNs',[x for x in approved if x.get('ASN')]),
+            ('po','الأوامر المضافة' if ar else 'Added POs',[x for x in approved if x.get('Event')=='PO']),
+            ('changes','التعديلات' if ar else 'Amended POs',[x for x in approved if x.get('Event')=='Revision'])]:
+            if subset:
+                headers=['الأمر','البند','الصنف','الوصف','الكمية','التاريخ','الوجهة','الإشعار','السعر','القيمة','المستخدم'] if ar else ['PO','Line','SKU','Name','Qty','Delivery','Destination','ASN','Price','Value','By']
+                tables[title]=[headers]+[[x.get(k) for k in ('PO','Line','SKU','Name','Quantity' if kind=='asn' else 'Ordered','Delivery' if kind=='asn' else 'Due','Destination','ASN','Price','Amount','By')] for x in subset]
+                if kind=='changes':
+                    tables[title]=[['الأمر','البند','التغيير','قبل','بعد'] if ar else ['PO','Line','Change','Before','After']]+[[x.get(k) for k in ('PO','Line','Change','Before','After')] for x in subset]
+        if adjustments:tables['تسويات' if ar else 'Stock adjustments']=[['الصنف','الدفعة','الكمية','الإشعار'] if ar else ['SKU','Batch','Qty','ASN']]+[list(x.values()) for x in adjustments]
+        return dict(**report,accepted=approved,adjustments=adjustments,invoiceChecks=checks,activity=activity(c,start,request.state.user,include_team=config['daily']),
                     language='ar' if ar else 'en',tables=tables,
                     saved=saved['created'] if saved and not live else None,
                     archive=[r[0] for r in c.execute('SELECT week FROM weekly_archive ORDER BY week DESC')])
@@ -442,7 +461,7 @@ def weekly_report(request:Request,week:date|None=None,live:bool=False,ar:bool|No
 def weekly_excel(request:Request,week:date|None=None,live:bool=False,ar:bool|None=None,rolling:bool=False):
     r=weekly_report(request,week,live,ar,rolling)
     ar=r['language']=='ar'
-    if r['saved'] and not r['invoiceChecks']:
+    if r['saved'] and not (r['invoiceChecks'] or r['accepted'] or r['adjustments']):
         with db() as c:
             book=c.execute('SELECT en,ar FROM weekly_books WHERE week=?',(r['start'],)).fetchone()
             if book:

@@ -1,0 +1,55 @@
+@import url('/static/cairo6.css');
+@import url('/static/inter6.css');
+:root{--family:Inter,"Avenir Next",Arial,Cairo,sans-serif}
+:root:lang(ar){--family:Cairo,"IBM Plex Sans Arabic",Tahoma,Inter,sans-serif}
+#app :is(button,input,select,.button,.side button,textarea,.asn-line,.asn-row,.dc-file,td,th),dialog :is(label,button){font-weight:500}
+#app .main :is(h1,h2,h3,h4,strong,.primary,.secondary,.danger,.button,.asn-row a,.asn-line>div,.asn-route span,.asn-chip),#app .top strong{font-weight:600}
+#app .side button{font-size:14px}
+#app .side button.active{font-weight:600}
+#app .main :is(.page-title h2,.welcome h2){letter-spacing:-.02em}
+#app .main .dc-stats{display:flex;flex-wrap:wrap;gap:8px}
+#app .main .dc-stats button{display:flex;align-items:center;justify-content:center;gap:9px;flex:1 1 110px;background:var(--rail);color:var(--ink);border:1px solid var(--line);border-radius:12px}
+#app .main .dc-stats strong{font-size:21px}
+#app .main .asn-banner{background:#074e41;padding:18px 22px;border-radius:17px;margin:14px 0}
+#app .main .asn-banner small{display:none}
+#app .main .asn-banner h3{font-size:20px}
+#app .main .dc-choice{min-height:0;align-items:center;padding:12px 16px;margin:12px 0;gap:16px}
+#app .main .dc-choice label{max-width:400px}
+#app .main .dc-tools{gap:10px;align-items:center}
+#app .main .asn-row{margin:10px 0;border-radius:16px;overflow:hidden}
+#app .main .asn-row :is(header,footer,.asn-line,.asn-meta){padding:12px 18px}
+#app .main .asn-row .asn-meta{padding-block:5px}
+#app .main .asn-row header a{font-size:17px}
+#app .main .lots6{padding:10px 18px;margin:0;border:0}
+.links6,.receipt6,.check6{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-block:12px}
+#app .cards6{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+#app .cards6 button{display:flex;align-items:center;text-align:start;gap:15px;padding:22px 18px;min-height:112px;background:var(--surface);color:var(--ink);border-radius:17px;border:1px solid var(--line);box-shadow:0 4px 12px #10342805;font-size:17px;font-weight:600}
+#app .cards6 svg{width:48px;height:48px;background:#d9f5e2;color:#006043;border-radius:15px;padding:12px;flex-shrink:0;stroke-width:1.7}
+#app .cards6 button:nth-child(2n) svg{color:#514ba4;background:#eeeafe}
+#app .cards6 button:nth-child(3n) svg{color:#296595;background:#e0f0ff}
+#app .cards6 button:nth-child(4) svg{color:#9b5a24;background:#ffeed7}
+#app .cards6 button:is([aria-pressed=true],:hover){border-color:#45a182;box-shadow:0 5px 16px #00573912}
+#app .cards6 small{display:block;margin-top:5px;font-size:13px;font-weight:400;color:var(--sub);line-height:1.5}
+#app .cards6 b{margin-inline-start:auto;color:var(--sub);font-weight:400}
+#app .cards6.small6 button{min-height:48px;padding:8px 12px;font-size:14px}
+#app .cards6.small6 :is(small,b){display:none}
+#app .cards6.small6 svg{width:30px;height:30px;padding:6px;border-radius:9px}
+.plan6,.receipt6,.export6{padding:16px;background:var(--soft);border-radius:15px;margin-bottom:14px;color:var(--ink)}
+#workspace-dialog.report6{width:min(960px,96vw);max-width:96vw}
+#workspace-dialog .links6 :is(input,select){width:auto;max-width:100%}
+.links6 strong{flex:1;min-width:140px}
+.links6 button,.receipt6 button{min-height:40px;padding:9px 14px;border-radius:11px}
+.files6{max-height:340px;overflow:auto}
+@media(max-width:1020px){#app .cards6{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:610px){
+ #app .cards6{gap:8px}
+ #app .cards6 button{padding:13px;flex-direction:column;align-items:start;gap:9px;font-size:14px}
+ #app .cards6 b{display:none}
+ #app .cards6 svg{width:36px;height:36px;padding:8px;border-radius:10px}
+ #app .cards6.small6 button{flex-direction:row;align-items:center;font-size:12px;gap:6px}
+ #app .main .dc-choice{display:grid;grid-template-columns:1fr}
+ .links6 button,.receipt6 button{flex:1}
+}
+
+#app .cards6 button b svg{width:18px;height:18px;background:transparent;padding:0;color:var(--sub)}
+#app .main .dc-panel{margin-block:8px}

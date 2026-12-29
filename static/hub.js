@@ -104,6 +104,7 @@ async function run(id,scroll=true){
  const el=document.querySelector('#output');if(!el)return;
  sheet(t('Summary','الملخص'),['Approved','Pending','Duplicate','Failed','Rejected','Reference'].map(s=>({State:label(s),Count:files.filter(f=>f.State===label(s)).length})),false);
  el.innerHTML=section(id?'#'+id:t('Daily report','تقرير يومي'),stats(['Approved','Pending','Duplicate','Failed','Rejected','Reference'].map(s=>[s,files.filter(f=>f.State===label(s)).length])),tools())+sheet(t('Files','المستندات'),files)+[...new Set(details.map(d=>d.Event))].map(k=>sheet(label(k),details.filter(d=>d.Event===k))).join('')+sheet(t('Preparation','التحضير'),[...prep.values()]);
+ desk6.exports(el,details,id?'Sial-'+id:document.querySelector('#rday').value);
  if(scroll)el.scrollIntoView({block:'start'})
 }
 function library(selected){

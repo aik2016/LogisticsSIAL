@@ -1,4 +1,5 @@
 import json,io
+from datetime import date
 from collections import defaultdict
 from fastapi import Request,HTTPException
 from fastapi.responses import Response
@@ -12,6 +13,8 @@ with db() as c:
     c.executescript("""
     CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY,actor TEXT,created TEXT DEFAULT CURRENT_TIMESTAMP,files TEXT);
     CREATE TABLE IF NOT EXISTS run_results(id INTEGER PRIMARY KEY,digest TEXT,actor TEXT,created TEXT DEFAULT CURRENT_TIMESTAMP,details TEXT);
+    CREATE INDEX IF NOT EXISTS upload_day ON runs(date(created,'+3 hours'));
+    CREATE INDEX IF NOT EXISTS accepted_day ON run_results(date(created,'+3 hours'));
     CREATE INDEX IF NOT EXISTS result_digest ON run_results(digest);
     """)
 
@@ -51,7 +54,12 @@ def operational(c,key,user,po,event,asn=None,gr=None,changes=None):
     details=[]
     if changes:
         for x in changes:
-            details.append(dict(Event=event,PO=po,Line=x['line'],Change=x['change'],Before=str(x['before']),After=str(x['after'])))
+            before=x['before'] if isinstance(x['before'],dict) else {}
+            after=x['after'] if isinstance(x['after'],dict) else {}
+            details.append(dict(Event=event,PO=po,Line=x['line'],Change=x['change'],Before=str(x['before']),After=str(x['after']),
+                SKU=(after or before).get('item_code',''),
+                Old=before.get('quantity',0) if before or after else None,
+                New=after.get('quantity',0) if before or after else None))
     if asn or gr:
         for x in asn['lots'] if asn else gr['items']:
             matches=[l for l in group if l['Line'].lstrip('0')==str(x['line']).lstrip('0') and l['SKU']==x['sku']]
@@ -67,7 +75,10 @@ def operational(c,key,user,po,event,asn=None,gr=None,changes=None):
                 d.update(Status='Complete' if l.get('Outstanding')==0 else 'Partial' if l else 'Review',GR=gr['number'],Posting=gr['posting'],Applied=0 if event=='Evidence' else qty,
                          Amount=x.get('amount'),Balance=l['Price']*l['Outstanding'] if l.get('Price') else None)
             details.append(d)
-    else:details.extend(dict(Event=event,**l,Amount=round(l['Ordered']*l['Price'],2) if l['Price'] else None) for l in group)
+    elif changes is None:details.extend(dict(Event=event,**l,Amount=round(l['Ordered']*l['Price'],2) if l['Price'] else None) for l in group)
+    for d in details:
+        item=c.execute('SELECT description FROM items WHERE code=?',(d.get('SKU'),)).fetchone()
+        d['Name']=item[0] if item and item[0] else d.get('SKU')
     capture(c,key,user,details or [dict(Event=event,PO=po)])
 
 @app.post('/api/uploads/runs/log')
@@ -152,3 +163,48 @@ def workbook(request:Request,sheets:list[dict]):
     if not sheets:raise HTTPException(422)
     out=io.BytesIO();book.save(out)
     return Response(out.getvalue(),media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+
+def accepted(c,start,end,actor=None,financial_access=True):
+    groups={}
+    for entry in rows(c,"""SELECT * FROM run_results WHERE date(created,'+3 hours') BETWEEN ? AND ?
+            AND (? IS NULL OR actor=?) ORDER BY id""",(start,end,actor,actor)):
+        lines=json.loads(entry['details'])
+        if not lines:continue
+        x=lines[0]
+        if x.get('ASN'):key=('ASN',x['PO'],x['ASN'])
+        elif x.get('Event')=='PO':key=('PO',x['PO'])
+        elif x.get('Event')=='Revision':key=('Revision',entry['id'])
+        elif x.get('GR'):key=('GR',x['GR'])
+        else:continue
+        if not financial_access:
+            for line in lines:
+                for k in ('Price','Amount','Balance','Before','After'):line.pop(k,None)
+        groups[key]=[dict(line,By=entry['actor'],Accepted=entry['created']) for line in lines]
+    return [line for group in groups.values() for line in group]
+
+@app.get('/api/uploads/runs/activity')
+def activity_report(request:Request,start:date,end:date,member:str=''):
+    actor=access(request,'imports_apply','invoice_edit','accounting_edit','issue_edit','pos_edit','reports_view')
+    scope=(member or None) if request.state.user['is_admin'] else actor
+    if start>end or (end-start).days>366:raise HTTPException(422,'Choose up to one year')
+    with db() as c:
+        result=accepted(c,str(start),str(end),scope,financial(request))
+        sessions=rows(c,"""SELECT * FROM runs WHERE date(created,'+3 hours') BETWEEN ? AND ?
+            AND (? IS NULL OR actor=?) ORDER BY id DESC""",(str(start),str(end),scope,scope))
+        records=[]
+        for session in sessions:
+            for file in json.loads(session['files']):
+                state=file['state']
+                if state=='Pending':
+                    found=c.execute("""SELECT 1 FROM run_results WHERE digest=? AND id>? AND actor=?
+                        UNION ALL SELECT 1 FROM upload_reviews u JOIN users p ON p.id=u.actor_id
+                        WHERE u.sha256=? AND u.state='completed' AND p.username=?""",
+                        (file['digest'],file['cursor'],session['actor'],file['digest'],session['actor'])).fetchone()
+                    if found:state='Approved'
+                    elif c.execute('''SELECT 1 FROM appointment a JOIN rejected_asn r ON r.id=a.id
+                        WHERE a.digest=? AND a.actor=? AND NOT EXISTS
+                        (SELECT 1 FROM appointment b WHERE b.digest=a.digest AND b.actor=a.actor
+                         AND b.id NOT IN (SELECT id FROM rejected_asn))''',(file['digest'],session['actor'])).fetchone():
+                        state='Rejected'
+                records.append(dict(session=session['id'],actor=session['actor'],name=file['name'],state=state))
+        return dict(lines=result,files=records)

@@ -451,10 +451,11 @@ async def bulk_approve(request: Request, files: list[UploadFile] = File(...), fi
                 for filename,content,detail in files_for_po:
                     apply_prices(c,po_id,detail,filename)
                     c.execute("UPDATE upload_reviews SET state='completed',kind='PO',po_id=?,result='PO saved' WHERE sha256=? AND deleted_at IS NULL",(po_id,hashlib.sha256(content).hexdigest()))
-                    from summaries import operational
-                    operational(c,hashlib.sha256(content).hexdigest(),request.state.user['username'],number,'PO')
                     name = stored_file(c,po_id,filename,content)
                     if name:written.append(name)
+                if not existing:
+                    from summaries import operational
+                    operational(c,hashlib.sha256(files_for_po[0][1]).hexdigest(),request.state.user['username'],number,'PO')
                 c.execute('INSERT INTO audit(user_id,action,target) VALUES(?,?,?)', (request.state.user['id'],'approve_po_pdfs',number))
     except Exception:
         for name in written: (DOCS / name).unlink(missing_ok=True)

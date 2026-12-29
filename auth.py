@@ -46,7 +46,7 @@ def verify(password, stored):
 
 def capability(path,method):
     if path.startswith('/api/odoo'):return 'inventory_edit'
-    if path=='/api/shortages/export.xlsx':return 'inventory_view'
+    if path in ('/api/shortages/export.xlsx','/api/inventory/asn-adjustments'):return 'inventory_view'
     if path=='/api/daily':return ''
     if path in ('/api/wording','/api/work-files') or path.startswith('/api/work-files/'):return ''
     if path.startswith('/api/stock-export'):return 'inventory_view'

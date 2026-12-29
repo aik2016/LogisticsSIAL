@@ -82,6 +82,7 @@ function inventoryLayout(main){
  }
  title.insertAdjacentHTML('afterend',tabs(entries,inventoryPage,'inventoryTab'));
  if(['overview','batches'].includes(inventoryPage)&&permitted('export'))title.insertAdjacentHTML('beforeend',stockLink());
+ if(inventoryPage==='overview')desk6.stock(overview);
  if(inventoryPage==='overview'||inventoryPage==='short'){
   const alerts=belowMinimum();
   if(alerts.length){

@@ -1,0 +1,56 @@
+#app{zoom:var(--size5,1)}
+#app .main .late4{--flag:var(--late5)}
+#app .main .problem4{--flag:var(--problem5)}
+#app .main :is(.late4,.problem4){background-color:color-mix(in srgb,var(--flag) 10%,var(--surface));box-shadow:inset 0 -2px color-mix(in srgb,var(--flag) 60%,transparent)}
+#app .main .badge4{background:color-mix(in srgb,var(--late5) 28%,var(--surface));color:var(--ink)}
+#app .main .badge4[role]{background:color-mix(in srgb,var(--problem5) 28%,var(--surface))}
+#app .focus-cards:empty{display:none}
+#settings5{font-family:"Avenir Next",Tahoma,sans-serif;width:min(1040px,96vw);height:min(800px,93dvh);max-width:none;max-height:none;padding:0;border:1px solid var(--line);background:var(--canvas);color:var(--ink);border-radius:22px;box-shadow:0 32px 100px #00251735}
+#settings5[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto}
+#settings5::backdrop{background:#061f1e75;backdrop-filter:blur(4px)}
+#settings5 :is(header,footer),#settings5 .sort5,#settings5 button{display:flex;align-items:center;gap:10px}
+#settings5 :is(header,footer){padding:16px 22px;background:var(--surface);border-block:1px solid var(--line)}
+#settings5 header span{background:#005839;color:#ccffa1;padding:11px;border-radius:14px;display:flex}
+#settings5 h2{margin:0;flex:1;font-size:23px}
+#settings5 footer span{flex:1;color:var(--sub);font-size:13px;overflow:auto;max-height:65px}
+#settings5 svg{width:19px;height:19px;flex-shrink:0}
+#settings5 button{min-height:40px;padding:9px 14px;font:inherit;font-weight:650;border:0;border-radius:11px;color:var(--ink);background:var(--rail);justify-content:center}
+#settings5 button:disabled{opacity:.5}
+#settings5 button:hover{background:var(--soft)}
+#settings5 .body5{display:grid;grid-template-columns:232px minmax(0,1fr);min-height:0}
+#settings5 nav{padding:18px 12px;overflow:auto;background:var(--surface)}
+#settings5 nav button{background:transparent;width:100%;justify-content:start;margin-bottom:6px;min-height:46px}
+#settings5 button:is(.primary,[aria-pressed=true]){background:#035d43;color:white}
+#settings5 form{display:block;overflow:auto;padding:22px;overscroll-behavior:contain}
+#settings5 section{padding:20px;margin:0 0 16px;border-radius:16px;background:var(--surface);border:1px solid var(--line)}
+#settings5 h3{margin:0 0 10px;font-size:18px}
+#settings5 h4{margin:17px 0 5px}
+#settings5 p,#settings5 small,.invoice5 small{font-size:13px;line-height:1.6;color:var(--sub);font-weight:500;display:block;margin:4px 0}
+#settings5 label{display:grid;gap:6px;min-width:0;color:var(--ink);font-weight:600;font-size:14px}
+#settings5 :is(input,select){min-width:0;width:100%;background:var(--surface);border:1px solid var(--line);color:var(--ink);border-radius:10px}
+#settings5 input[type=checkbox]{width:18px;height:18px;accent-color:#007553;flex-shrink:0}
+#settings5 label.toggle5,#settings5 label.pick5,.invoice5 label{display:flex;align-items:center;padding:12px;gap:10px}
+#settings5 label.toggle5,.invoice5 label{justify-content:space-between;border-top:1px solid var(--line);padding-inline:0}
+#settings5 input[role=switch]{appearance:none;width:46px;height:26px;background:#829492;border-radius:20px;border:none;cursor:pointer;padding:3px;display:flex;direction:ltr}
+#settings5 input[role=switch]:checked{background:#007653;justify-content:end}
+#settings5 input[role=switch]:before{content:"";background:white;width:20px;border-radius:50%}
+#settings5 label.pick5{border-radius:10px;background:var(--canvas);cursor:pointer;overflow-wrap:anywhere}
+#settings5 .pick5:has(:checked){background:var(--soft)}
+#settings5 .sort5 label{flex:1}
+#settings5 .sort5{margin-block:5px}
+#settings5 .grid5{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,146px),1fr));gap:9px;margin:12px 0}
+#settings5 .delta5{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;padding:10px 0;overflow-wrap:anywhere;border-top:1px solid var(--line)}
+#settings5 del{color:var(--sub)}
+.invoice5>div{max-height:320px;overflow:auto}
+.invoice5 select{width:min(100%,220px)}
+@media(max-width:720px){
+ #settings5 .body5{grid-template-columns:100%;grid-template-rows:auto minmax(0,1fr)}
+ #settings5 nav{display:flex;gap:6px;white-space:nowrap;padding:8px}
+ #settings5 nav button{width:auto;margin:0}
+ #settings5 :is(form,section,footer,header){padding:12px}
+ #settings5 footer{flex-wrap:wrap;justify-content:space-between}
+ #settings5 footer span{order:3;flex-basis:100%}
+ #settings5 footer button{font-size:13px;padding-inline:9px}
+ #settings5 h2{font-size:19px}
+ .invoice5 label{align-items:start;flex-direction:column}
+}

@@ -1,0 +1,21 @@
+.week-tools .brief-filters{display:grid;grid-template-columns:1.2fr 1fr 1.25fr .85fr;gap:14px;border-top:1px solid var(--line);padding-top:16px}
+.week-tools .brief-filters label,.brief-week #add-line label{display:grid;gap:6px;min-width:0}
+.week-tools :is(select,input),.brief-week #add-line :is(select,input){width:100%;min-width:0}
+.week-tools header small{display:block;color:var(--sub);margin-top:5px}
+.week-tools .s-tools{margin:0}
+.brief-week .brief-options{display:flex;gap:8px;flex-wrap:wrap}
+#app .brief-week .brief-options button.secondary{flex:1;padding-inline:10px;font-size:13px}
+.brief-week #stock-inputs{display:grid;gap:12px;grid-template-columns:1fr 1.5fr}
+.brief-week .brief-preview{border-radius:18px;padding:18px;background:#5378660e}
+.brief-week #preview4 canvas{box-shadow:0 3px 15px #11322815;margin-bottom:0}
+.brief-week #page-count{font-weight:600;color:var(--ink)}
+.brief-week #add-line{border-top:1px solid var(--line);padding-top:18px}
+@media(max-width:1050px){
+ .week-tools .brief-filters{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .brief-week .brief-preview{padding:10px}
+}
+@media(max-width:520px){
+ .week-tools .brief-filters{grid-template-columns:1fr}
+ .week-tools header .s-tools{width:100%;gap:8px}
+ #app .week-tools header .s-tools :is(button,a){flex:1;padding-inline:9px}
+}

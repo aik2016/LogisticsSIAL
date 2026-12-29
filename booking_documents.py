@@ -3,6 +3,48 @@ import json
 import re
 from datetime import datetime
 from fastapi import HTTPException
+from batch_dates import day, valid_pair
+
+
+PENDING_STATUSES = {"creation pending", "approval pending"}
+
+
+def status_key(source):
+    return " ".join((source.get("status") or "").casefold().split())
+
+
+def status_issue(source, config):
+    status = status_key(source)
+    if source.get("conflicting_statuses"):
+        return "statusConflict"
+    if status in PENDING_STATUSES:
+        return None if config["pendingAsn"] else "pendingDisabled"
+    if status != "approved":
+        return "approvalMissing"
+
+
+def booking_review(source, config, confirmed):
+    issue = status_issue(source, config)
+    if issue == "pendingDisabled":
+        return "Review pending ASN settings with the administrator"
+    if issue == "statusConflict":
+        return "Review conflicting ASN statuses in the original document"
+    if issue:
+        return "Review ASN status: " + (source.get("status") or "unreadable")
+    if not confirmed and status_key(source) in PENDING_STATUSES:
+        return "Review pending ASN in Upload Center to approve and reserve stock"
+
+
+def batch_review(batch, lot, years, delivery):
+    mfg, expiry = day(lot["manufactured"]), day(lot["expires"])
+    if not valid_pair(mfg, expiry, years):
+        return f"Review ASN dates for {lot['batch']}. Shelf life is {years} years minus one day."
+    if delivery and expiry < delivery:
+        return "Review batch expiry before delivery: " + lot["batch"]
+    if ((batch["mfg_date"] and day(batch["mfg_date"]) != mfg)
+            or (batch["expiry_date"] and day(batch["expiry_date"]) != expiry)):
+        return "Review inventory dates for batch " + lot["batch"] + " in Upload Center"
+
 
 def field(text, name):
     match = re.search(r'(?im)^\s*' + name + r'\s*:\s*([^\n]+?)\s*(?: {2,}\S|$)', text)
@@ -15,6 +57,10 @@ def read_asn(text):
               'delivery':'Delivery Date','time':'Delivery Time','created':'Creation Date and Time',
               'pallets':'Pallet Count','destination':'Ship To'}
     record = {key:field(text,label) for key,label in labels.items()}
+    statuses = {status_key({"status":field(line, "Status")}) for line in text.splitlines()
+                if re.match(r"^\s*Status\s*:", line, re.I)}
+    if len(statuses - {""}) > 1:
+        record["conflicting_statuses"] = True
     record['lines'] = lines = []
     line = None
     code = ''
@@ -33,13 +79,18 @@ def apply_full_invoice(c, doc_id, po_id, text, user, comparison=None):
     """Reserve approved ASN batch allocations only after the merged invoice matches."""
     from app import Invoice, InvoiceLine, reserve_invoice
     from full_invoice import compare_full_invoice
+    from system_settings import allowed, settings
+    from followup import fully_issued
     comparison = comparison or compare_full_invoice(text)
     def finish(result):
         evidence={**comparison,'result':result,'delivery_confirmed':False}
         c.execute('UPDATE po_documents SET evidence=? WHERE id=?',(json.dumps(evidence),doc_id))
         return result
     if not comparison['matched']:return finish('Review differences: '+'; '.join(comparison['issues']))
-    if comparison['asn_status'].lower()!='approved':return finish('Review ASN status: '+(comparison['asn_status'] or 'unreadable'))
+    if not allowed(c, user, "approve"):return finish("Review with a user who can approve bookings")
+    config = settings(c)
+    issue = booking_review({"status": comparison["asn_status"], "conflicting_statuses": comparison.get("conflicting_statuses")}, config, True)
+    if issue:return finish(issue)
     if not comparison['asn'] or not comparison['asn_delivery_date']:return finish('Review ASN ID or planned delivery date')
     po=c.execute('SELECT number,status,archived FROM pos WHERE id=?',(po_id,)).fetchone()
     if not po or po['archived'] or po['status'] not in ('open','pending','booked','asn_booked'):
@@ -53,10 +104,12 @@ def apply_full_invoice(c, doc_id, po_id, text, user, comparison=None):
     for line in comparison['asn_lines']:
         matches=c.execute("SELECT id,item_code FROM po_lines WHERE po_id=? AND ltrim(line_no,'0')=?",(po_id,line['number'].lstrip('0'))).fetchall()
         if len(matches)!=1 or matches[0]['item_code']!=line['item']:return finish('Review ASN PO line '+line['number'])
+        if fully_issued(c, matches[0]['id']):return finish('Review · GRs created in full for the item line.')
         for lot in line['batches']:
-            batch=c.execute('SELECT id,expiry_date FROM batches WHERE batch_no=? AND item_code=?',(lot['batch'],line['item'])).fetchone()
-            if batch and batch['expiry_date'] and batch['expiry_date']!=datetime.strptime(lot['expires'],'%d-%m-%Y').date().isoformat():return finish('Review expiry '+lot['batch'])
+            batch=c.execute('SELECT id,mfg_date,expiry_date FROM batches WHERE batch_no=? AND item_code=?',(lot['batch'],line['item'])).fetchone()
             if not batch or lot['unit']!='EA' or lot['quantity']<=0:return finish('Review stock batch '+lot['batch'])
+            issue = batch_review(batch, lot, config['shelfYears'], comparison['asn_delivery_date'])
+            if issue:return finish(issue)
             allocations.append(InvoiceLine(po_line_id=matches[0]['id'],batch_id=batch['id'],quantity=lot['quantity']))
     if not allocations:return finish('Review ASN batch allocations')
     reference=(comparison['asn_invoice'] or '').strip().upper()
@@ -72,8 +125,9 @@ def apply_full_invoice(c, doc_id, po_id, text, user, comparison=None):
     c.execute("INSERT INTO po_status_events(po_id,status,reason,user_id) VALUES(?,'booked',?,?)",(po_id,'Matched full invoice and ASN '+comparison['asn'],user['id']))
     return finish(f"Booked {comparison['asn_total']:,} pcs · PO status Booked · ASN delivery planned {comparison['asn_delivery_date']} · delivery not confirmed")
 
-def apply_evidence(c,doc_id,po_id,kind,text,user):
+def apply_evidence(c,doc_id,po_id,kind,text,user,*,confirmed=False):
     from app import Invoice,InvoiceLine,reserve_invoice
+    from system_settings import allowed, settings
     po=c.execute('SELECT * FROM pos WHERE id=?',(po_id,)).fetchone()
     def finish(reason):
         record['result']=reason
@@ -109,7 +163,9 @@ def apply_evidence(c,doc_id,po_id,kind,text,user):
         record=read_asn(text)
         if record['po']!=po['number'] or not record['asn']:
             raise HTTPException(422,'ASN does not identify this PO')
-        if record['status'].lower()!='approved':return finish('Review shipment status · '+record['status'])
+        config = settings(c)
+        issue = booking_review(record, config, confirmed)
+        if issue:return finish(issue)
         for line in record['lines']:
             lots=line['batches']
             if not lots or sum(b['quantity'] for b in lots)!=line['booked']:
@@ -119,10 +175,12 @@ def apply_evidence(c,doc_id,po_id,kind,text,user):
             from followup import fully_issued
             if fully_issued(c,matches[0]['id']):return finish('Review · GRs created in full for the item line.')
             for lot in lots:
-                batch=c.execute('SELECT id,expiry_date FROM batches WHERE batch_no=? AND item_code=?',(lot['batch'],line['item'])).fetchone()
-                if batch and batch['expiry_date'] and batch['expiry_date']!=datetime.strptime(lot['expires'],'%d-%m-%Y').date().isoformat():return finish('Review expiry '+lot['batch'])
+                batch=c.execute('SELECT id,mfg_date,expiry_date FROM batches WHERE batch_no=? AND item_code=?',(lot['batch'],line['item'])).fetchone()
                 if not batch or lot['unit']!='EA' or lot['quantity']<=0:return finish('Review batch or quantity')
+                issue = batch_review(batch, lot, config['shelfYears'], day(record['delivery']))
+                if issue:return finish(issue)
                 allocations.append(InvoiceLine(po_line_id=matches[0]['id'],batch_id=batch['id'],quantity=lot['quantity']))
+    if not allowed(c, user, "approve"):return finish("Review with a user who can approve bookings")
     if not user['is_admin'] and 'pos_edit' not in user['permissions'].split(',') and not c.execute("SELECT 1 FROM tasks WHERE po_id=? AND assigned_to=? AND task_type='asn_booking' AND status IN ('open','returned','in_progress')",(po_id,user['username'])).fetchone():return finish('Review shipment assignment')
     if not allocations or not record['invoice']:return finish('Review missing shipment details')
     if kind=='ASN':

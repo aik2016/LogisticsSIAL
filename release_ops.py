@@ -16,6 +16,9 @@ from batch_dates import day
 with db() as c:
     c.executescript("""
     CREATE TABLE IF NOT EXISTS stock_review(token TEXT PRIMARY KEY,digest TEXT,actor TEXT,payload TEXT,created TEXT DEFAULT CURRENT_TIMESTAMP,applied TEXT);
+    CREATE TABLE IF NOT EXISTS invoice_answers(
+        gr TEXT, po TEXT, invoice TEXT, answer TEXT, actor TEXT, revision INTEGER,
+        stamp TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(gr,po,invoice,revision));
     CREATE TABLE IF NOT EXISTS weekly_archive(week TEXT PRIMARY KEY,content TEXT,created TEXT DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE IF NOT EXISTS weekly_books(week TEXT PRIMARY KEY,en BLOB,ar BLOB);
     CREATE TABLE IF NOT EXISTS booking_file(task INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,kind TEXT,document INTEGER);
@@ -90,36 +93,41 @@ def odoo_source(raw):
         finally:book.close()
     except Exception:return False
 
-def parse_stock(raw):
+def parse_stock(raw, suffix='E', years=5):
+    """Only lots within the configured product scope participate in reconciliation."""
+    from calendar import monthrange
     with ZipFile(io.BytesIO(raw)) as z:
         check(sum(x.file_size for x in z.infolist())<45000000,'Workbook too large')
     book=load_workbook(io.BytesIO(raw),read_only=True,data_only=True)
-    data=book.active.values
-    header=[str(k or '').strip() for k in next(data)]
-    cols=[header.index(k) for k in ['الموقع','المنتج','رقم الدفعة/الرقم التسلسلي','الكمية في المخزون','الوحدة']]
-    result={}
-    for i,row in enumerate(data,2):
-        check(i<=30000,'Too many rows')
-        location,product,lot,q,unit=[row[j] for j in cols]
-        lot=str(lot).strip()
-        if not lot.endswith('E'): continue
-        sku=re.match(r'\[([^\]]+)\]',str(product))
-        batch=re.search(r'(?i)batch\s+number:\s*(\d+E)$',lot)
-        stamp=re.search(r'[0-9]{2}-[0-9]{2}-[0-9]{4}',lot)
-        made=day(stamp[0]) if stamp else ''
-        check(str(location).startswith('WH/') and sku and batch and made and unit=='الوحدات' and type(q) in (int,float) and 0<=q<=10**9 and int(q)==q,f'Check Odoo row {i}')
-        d=date.fromisoformat(made)
-        expiry=d.replace(year=d.year+5,day=28 if (d.month,d.day)==(2,29) else d.day)-timedelta(days=1)
-        key=sku[1].strip(),batch[1]
-        v=result.setdefault(key,dict(item=key[0],batch=key[1],mfg=made,expiry=str(expiry),qty=0))
-        check(v['mfg']==made,f'Conflicting manufacture dates at row {i}')
-        v['qty']+=int(q)
-    book.close()
-    check(result,'No Zarys batches ending in E. Check the lot column.')
+    try:
+        data=book.active.values
+        header=[str(k or '').strip() for k in next(data)]
+        cols=[header.index(k) for k in ['الموقع','المنتج','رقم الدفعة/الرقم التسلسلي','الكمية في المخزون','الوحدة']]
+        result={}
+        lot_pattern=re.compile(r'batch\s+number:\s*(\d+'+re.escape(suffix)+r')$',re.IGNORECASE)
+        for i,row in enumerate(data,2):
+            check(i<=30000,'Too many rows')
+            location,product,lot,q,unit=[row[j] for j in cols]
+            lot=str(lot or '').strip()
+            if not lot.endswith(suffix): continue
+            sku=re.match(r'\[([^\]]+)\]',str(product))
+            batch=lot_pattern.search(lot)
+            stamp=re.search(r'[0-9]{2}-[0-9]{2}-[0-9]{4}',lot)
+            made=day(stamp[0]) if stamp else ''
+            check(str(location).startswith('WH/') and sku and batch and made and unit=='الوحدات' and type(q) in (int,float) and 0<=q<=10**9 and int(q)==q,f'Check Odoo row {i}')
+            d=date.fromisoformat(made)
+            expiry=d.replace(year=d.year+years,day=min(d.day,monthrange(d.year+years,d.month)[1]))-timedelta(days=1)
+            key=sku[1].strip(),batch[1]
+            v=result.setdefault(key,dict(item=key[0],batch=key[1],mfg=made,expiry=str(expiry),qty=0))
+            check(v['mfg']==made,f'Conflicting manufacture dates at row {i}')
+            v['qty']+=int(q)
+    finally:
+        book.close()
+    check(result,f'No batches ending in {suffix}. Check the lot column.')
     return result
 
-def compare_stock(c,source):
-    existing={(b['item_code'],b['batch_no']):b for b in balances(c)[1] if b['batch_no'].endswith('E')}
+def compare_stock(c,source,suffix='E'):
+    existing={(b['item_code'],b['batch_no']):b for b in balances(c)[1] if b['batch_no'].endswith(suffix)}
     items={r[0] for r in c.execute('SELECT code FROM items')}
     result=[]
     for key in sorted(existing.keys()|source.keys()):
@@ -131,29 +139,50 @@ def compare_stock(c,source):
         result.append(dict(item=key[0],batch=key[1],old=old,reserved=reserved,state=state,**{k:(v or {}).get(k) for k in ('mfg','expiry','qty')}))
     return result
 
+def odoo_scope(prefs):
+    return dict(suffix=prefs['batchSuffix'],years=prefs['shelfYears'])
+
 @app.post('/api/odoo')
 def preview_stock(file:UploadFile,request:Request):
+    from system_settings import odoo_allowed,settings
+    prefs=settings()
+    if not odoo_allowed(request.state.user,prefs):
+        raise HTTPException(403,'Odoo comparison access required')
+    scope=odoo_scope(prefs)
     raw=file.file.read(8000001)
     check(len(raw)<=8000000,'Workbook too large')
-    try: source=parse_stock(raw)
+    try: source=parse_stock(raw,**scope)
     except HTTPException: raise
     except Exception: raise HTTPException(422,'Use the original Odoo stock.quant workbook')
     token=secrets.token_hex(20)
     with db() as c:
         c.execute('BEGIN IMMEDIATE')
-        data=compare_stock(c,source)
-        c.execute("INSERT INTO stock_review(token,digest,actor,payload) VALUES(?,?,?,?)",(token,hashlib.sha256(raw).hexdigest(),request.state.user['username'],json.dumps(data)))
-    return dict(token=token,rows=data)
+        current=settings(c)
+        if not odoo_allowed(request.state.user,current):
+            raise HTTPException(403,'Odoo comparison access required')
+        check(scope==odoo_scope(current),'Inventory settings changed. Compare again.')
+        data=compare_stock(c,source,scope['suffix'])
+        payload=json.dumps(dict(scope=scope,rows=data))
+        c.execute("INSERT INTO stock_review(token,digest,actor,payload) VALUES(?,?,?,?)",(token,hashlib.sha256(raw).hexdigest(),request.state.user['username'],payload))
+    return dict(token=token,rows=data,scope=scope)
 
 @app.post('/api/odoo/{token}')
 def approve_stock(token:str,request:Request,selected:list[int]):
+    from system_settings import allowed,odoo_allowed,settings
+    user=request.state.user
     with db() as c:
         c.execute('BEGIN IMMEDIATE')
-        s=c.execute("SELECT * FROM stock_review WHERE token=? AND actor=? AND applied IS NULL AND created>=datetime('now','-1 hour')",(token,request.state.user['username'])).fetchone()
+        prefs=settings(c)
+        if not odoo_allowed(user,prefs) or not allowed(c,user,'approve'):
+            raise HTTPException(403,'Odoo approval access required')
+        s=c.execute("SELECT * FROM stock_review WHERE token=? AND actor=? AND applied IS NULL AND created>=datetime('now','-1 hour')",(token,user['username'])).fetchone()
         check(s and selected,'Preview expired or already applied')
-        data=json.loads(s['payload'])
+        payload=json.loads(s['payload'])
+        scope=odoo_scope(prefs)
+        check(isinstance(payload,dict) and payload.get('scope')==scope,'Inventory settings changed. Compare again.')
+        data=payload['rows']
         source={(x['item'],x['batch']):x for x in data if x['qty'] is not None}
-        check(data==compare_stock(c,source),'Stock changed. Compare again.')
+        check(data==compare_stock(c,source,scope['suffix']),'Stock changed. Compare again.')
         for i in set(selected):
             check(0<=i<len(data) and data[i]['state'] in ('Change','New batch'),'Review blocked rows')
             x=data[i]
@@ -162,15 +191,76 @@ def approve_stock(token:str,request:Request,selected:list[int]):
         c.execute("UPDATE stock_review SET applied=? WHERE token=?",(json.dumps(dict(time=datetime.now(timezone.utc).isoformat(),rows=selected)),token))
         c.execute("UPDATE upload_reviews SET kind='odoo',state='completed',result=? WHERE sha256=? AND state!='completed' AND deleted_at IS NULL",
                   (f'Odoo · {len(set(selected))} batches updated',s['digest']))
-        c.execute('INSERT INTO audit(user_id,action,target) VALUES(?,?,?)',(request.state.user['id'],'Odoo stock approval',token))
+        c.execute('INSERT INTO audit(user_id,action,target) VALUES(?,?,?)',(user['id'],'Odoo stock approval',token))
     return len(set(selected))
+
+@app.post('/api/shortages/export.xlsx')
+def shortage_excel(request:Request,payload:dict):
+    """Format the displayed shortage snapshot without re-aggregating its running balances."""
+    from system_settings import allowed
+    with db() as c:
+        if not allowed(c,request.state.user,'export'):
+            raise HTTPException(403,'Export access required')
+    grid=payload.get('grid')
+    title=payload.get('title')
+    ar=payload.get('ar') is True
+    def valid_text(value,limit):
+        # Excel cannot encode control characters in XML.
+        return isinstance(value,str) and 0<len(value)<=limit and not re.search(r'[\x00-\x1f\ud800-\udfff\ufffe\uffff]',value)
+    check(valid_text(title,250),'Invalid title')
+    check(isinstance(grid,list) and 3<=len(grid)<=5000 and isinstance(grid[0],list),'Invalid data')
+    width=len(grid[0])
+    check(4<=width<=240 and width*len(grid)<=200000,'Choose a shorter period')
+    check(all(isinstance(row,list) and len(row)==width and
+              all(valid_text(v,150) if not i or not j else type(v)==int and 0<=v<=10**15
+                  for j,v in enumerate(row)) for i,row in enumerate(grid)),'Invalid data')
+    book=Workbook()
+    ws=book.active
+    ws.title='النقص' if ar else 'Shortages'
+    ws.sheet_view.rightToLeft=ar
+    ws.sheet_view.showGridLines=False
+    ws.freeze_panes='B3'
+    ws.print_title_rows='1:2'
+    ws.print_title_cols='A:A'
+    ws.sheet_properties.pageSetUpPr.fitToPage=True
+    ws.page_setup.orientation='landscape'
+    ws.page_setup.fitToWidth=max(1,(width+9)//10)
+    ws.page_setup.fitToHeight=0
+    ws.oddFooter.right.text='SIAL   |   &P / &N'
+    ws.merge_cells(start_row=1,start_column=1,end_row=1,end_column=width)
+    ws['A1']='SIAL MEDICAL    /    '+title
+    ws['A1'].font=Font(name='Avenir Next',size=16,bold=True,color='064832')
+    ws['A1'].alignment=Alignment(horizontal='right' if ar else 'left',vertical='center',wrap_text=True)
+    ws.row_dimensions[1].height=52
+    for col in range(1,width+1):
+        ws.column_dimensions[get_column_letter(col)].width=24 if col in (1,width) else 18
+    for y,row in enumerate(grid,2):
+        header,total=y==2,y==len(grid)+1
+        ws.row_dimensions[y].height=34 if header else 26
+        for x,value in enumerate(row,1):
+            cell=ws.cell(y,x,value)
+            if cell.data_type=='f':cell.data_type='s'
+            cell.fill=PatternFill('solid',fgColor='074732' if header else 'CFF2DF' if total else 'F2F7F5' if y%2==1 else 'FFFFFF')
+            cell.font=Font(name='Avenir Next',size=11,bold=header or total or x in (1,width),
+                           color='FFFFFF' if header else '933518' if x==width else '153E36')
+            cell.alignment=Alignment(horizontal='right' if ar or x>1 else 'left',vertical='center',wrap_text=True)
+            if type(value)==int:cell.number_format='#,##0'
+    out=io.BytesIO()
+    book.save(out)
+    return Response(out.getvalue(),media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                    headers={'Content-Disposition':'attachment; filename="Sial-shortages.xlsx"'})
 
 from pricing import money
 from summaries import financial
 import asyncio, logging
 
-def saturday(today):
-    return today-timedelta(days=(today.weekday()-5)%7)
+def week_boundary(day, report_day):
+    """The most recent configured reporting day, using ISO weekday numbers."""
+    return day - timedelta(days=(day.isoweekday() - report_day) % 7)
+
+def completed_week(config):
+    # Thursday covers Thursday through Wednesday, Saturday covers Saturday through Friday.
+    return week_boundary(saudi_today(), config['reportDay']) - timedelta(days=7)
 
 def saudi_today():
     return datetime.now(timezone(timedelta(hours=3))).date()
@@ -198,6 +288,13 @@ def weekly(c,start):
         AND json_extract(r.details,'$[0].Posting')>=? AND json_extract(r.details,'$[0].Posting')<?
         AND NOT EXISTS(SELECT 1 FROM gr_postings g WHERE g.number=f.number)''',interval)
     receipts=list({x['gr']:x for x in receipts}.values())
+    # Manual GR status changes may not have a numbered GR document yet.
+    manual=rows(c,"""SELECT '' gr,substr(i.gr_at,1,10) day,p.number po,p.address,i.number invoice
+       FROM invoices i JOIN pos p ON p.id=i.po_id WHERE i.gr_at>=? AND i.gr_at<?
+       AND i.status IN ('gr_issued','uploaded','paid')
+       AND NOT EXISTS(SELECT 1 FROM gr_postings g WHERE g.invoice=i.id)""",interval)
+    linked={(x['po'],x['invoice']) for x in receipts}
+    receipts.extend(x for x in manual if (x['po'],x['invoice']) not in linked)
     orders=rows(c,"""SELECT number po,po_created_at day,region,address,kind,value FROM pos
       WHERE po_created_at>=? AND po_created_at<? ORDER BY day,po""",interval)
     details=rows(c,"""SELECT p.number po,l.item_code item,l.quantity qty,coalesce(nullif(l.address,''),p.address) address
@@ -221,8 +318,11 @@ def weekly(c,start):
                 demand=[dict(item=k,qty=v) for k,v in sorted(demand.items())],deliveries=delivered,receipts=receipts,orders=orders,details=details)
 
 def archive_week():
-    start=saturday(saudi_today())-timedelta(days=7)
+    from system_settings import settings
     with db() as c:
+        config=settings(c)
+        if not config['weekly']:return
+        start=completed_week(config)
         key=(str(start),)
         if c.execute('SELECT 1 FROM weekly_books WHERE week=?',key).fetchone():return
         c.execute('BEGIN')
@@ -231,6 +331,8 @@ def archive_week():
     books=[excel(weekly_tables(report,ar),'weekly',ar).body for ar in (False,True)]
     with db() as c:
         c.execute('BEGIN IMMEDIATE')
+        config=settings(c)
+        if not config['weekly'] or start!=completed_week(config):return
         c.execute('INSERT OR IGNORE INTO weekly_archive(week,content) VALUES(?,?)',(*key,json.dumps(report)))
         c.execute('INSERT OR IGNORE INTO weekly_books VALUES(?,?,?)',(*key,*books))
 
@@ -248,30 +350,105 @@ async def start_archive():
 async def stop_archive():
     app.state.week_job.cancel()
 
+def invoice_checks(c,receipts):
+    # One answer per PO and supplier invoice, even for multiple receipts.
+    # Without an invoice reference keep each numbered receipt separate.
+    grouped=defaultdict(list)
+    for row in receipts:
+        invoice=(row['invoice'] or '').strip()
+        grouped[row['po'],invoice,'' if invoice else row['gr']].append(row['gr'])
+    checks=[]
+    for (po,invoice,key),numbers in grouped.items():
+        gr=', '.join(sorted(set(filter(None,numbers))))
+        answer=c.execute("""SELECT answer,actor,revision FROM invoice_answers
+            WHERE gr=? AND po=? AND invoice=? ORDER BY revision DESC LIMIT 1""",(key,po,invoice)).fetchone()
+        match=c.execute("""SELECT DISTINCT s.sap FROM submissions s JOIN invoices i ON i.id=s.local_id
+            LEFT JOIN gr_postings g ON g.invoice=i.id JOIN pos p ON p.id=i.po_id
+            WHERE p.number=? AND ((?<>'' AND (g.supplier_ref=? OR (g.number IS NULL AND i.number=?)))
+                OR (?<>'' AND g.number=?))""",(po,invoice,invoice,invoice,key,key)).fetchall()
+        checks.append(dict(gr=gr,po=po,invoice=invoice,sap=match[0][0] if len(match)==1 else '',
+                           **(dict(answer) if answer else dict(answer='',actor='',revision=0))))
+    return checks
+
+from typing import Literal
+from pydantic import BaseModel
+
+class InvoiceAnswer(BaseModel):
+    week:date
+    live:bool
+    gr:str
+    po:str
+    invoice:str
+    revision:int
+    answer:Literal['yes','no','']
+
+@app.put('/api/reports/weekly/invoice')
+def answer_invoice(v:InvoiceAnswer,request:Request):
+    from system_settings import primary,settings
+    if not primary(request.state.user):raise HTTPException(403,'Primary admin only')
+    with db() as c:
+        c.execute('BEGIN IMMEDIATE')
+        if not settings(c)['weekly']:raise HTTPException(403,'Weekly reporting is turned off')
+        if v.week>date.max-timedelta(days=7):raise HTTPException(422,'Invalid week')
+        saved=c.execute('SELECT content FROM weekly_archive WHERE week=?',(str(v.week),)).fetchone()
+        report=json.loads(saved[0]) if saved and not v.live else weekly(c,v.week)
+        def current():
+            return next((x for x in invoice_checks(c,report['receipts'])
+                         if (x['gr'],x['po'],x['invoice'])==(v.gr,v.po,v.invoice)),None)
+        old=current()
+        if not old:raise HTTPException(409,'Receipt changed. Reload report.')
+        if old['revision']!=v.revision:raise HTTPException(409,'Answer changed. Reload report.')
+        if old['answer']!=v.answer:
+            c.execute("""INSERT INTO invoice_answers(gr,po,invoice,answer,actor,revision)
+                         VALUES(?,?,?,?,?,?)""",('' if v.invoice else v.gr,v.po,v.invoice,v.answer,request.state.user['username'],v.revision+1))
+        return current()
+
 @app.get('/api/reports/weekly')
-def weekly_report(request:Request,week:date|None=None,live:bool=False,ar:bool=False,rolling:bool=False):
+def weekly_report(request:Request,week:date|None=None,live:bool=False,ar:bool|None=None,rolling:bool=False):
     if not financial(request): raise HTTPException(403,'Financial access required')
-    start=(week if rolling else saturday(week)) if week else saturday(saudi_today())-timedelta(days=7)
+    from system_settings import settings
     live=live or rolling
     with db() as c:
         c.execute('BEGIN')
+        config=settings(c)
+        if not config['weekly']:raise HTTPException(403,'Weekly reporting is turned off')
+        if ar is None:ar=config['reportLanguage']=='ar'
+        if week and not date.min+timedelta(days=6)<=week<=date.max-timedelta(days=7):
+            raise HTTPException(422,'Choose a valid reporting week')
+        if not week:
+            start=completed_week(config)
+        elif rolling or c.execute('SELECT 1 FROM weekly_archive WHERE week=?',(str(week),)).fetchone():
+            # Keep old reporting periods addressable when the admin switches weekdays.
+            start=week
+        else:
+            start=week_boundary(week,config['reportDay'])
         saved=c.execute('SELECT * FROM weekly_archive WHERE week=?',(str(start),)).fetchone()
         report=json.loads(saved['content']) if saved and not live else weekly(c,start)
         from team_log import activity
-        return dict(**report,activity=activity(c,start,request.state.user),tables=weekly_tables(report,ar),saved=saved['created'] if saved and not live else None,
+        checks=invoice_checks(c,report['receipts'])
+        tables=weekly_tables(report,ar)
+        if checks:
+            answers={'yes':'تم الرفع','no':'لم يتم الرفع','':'دون إجابة'} if ar else {'yes':'Uploaded','no':'Not uploaded','':'Unanswered'}
+            tables['رفع الفواتير' if ar else 'Invoice uploads']=[
+              ['أمر الشراء','إشعار الاستلام','الفاتورة','رقم فاتورة نوبكو المطابق','إجابة المسؤول الحالية'] if ar else
+              ['PO','GR','Invoice','Matched NUPCO invoice','Current admin answer'],
+              *[[x['po'],x['gr'],x['invoice'],x['sap'],answers[x['answer']]] for x in checks]]
+        return dict(**report,invoiceChecks=checks,activity=activity(c,start,request.state.user,include_team=config['daily']),
+                    language='ar' if ar else 'en',tables=tables,
+                    saved=saved['created'] if saved and not live else None,
                     archive=[r[0] for r in c.execute('SELECT week FROM weekly_archive ORDER BY week DESC')])
 
 @app.get('/api/reports/weekly.xlsx')
-def weekly_excel(request:Request,week:date|None=None,live:bool=False,ar:bool=False,rolling:bool=False):
-    r=weekly_report(request,week,live,rolling=rolling)
-    if r['saved']:
+def weekly_excel(request:Request,week:date|None=None,live:bool=False,ar:bool|None=None,rolling:bool=False):
+    r=weekly_report(request,week,live,ar,rolling)
+    ar=r['language']=='ar'
+    if r['saved'] and not r['invoiceChecks']:
         with db() as c:
             book=c.execute('SELECT en,ar FROM weekly_books WHERE week=?',(r['start'],)).fetchone()
             if book:
                 return Response(book[int(ar)],media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
                     headers={'Content-Disposition':'attachment; filename="Sial-weekly-'+r['start']+'.xlsx"'})
-    tables=weekly_tables(r,ar)
-    return excel(tables,'weekly-'+r['start'],ar)
+    return excel(r['tables'],'weekly-'+r['start'],ar)
 
 def weekly_tables(r,ar):
     names='Summary|Delivered items|Ordered items|Delivery detail|Goods receipts|New orders|Order lines'.split('|') if not ar else 'الملخص|الأصناف المسلمة|الأصناف المطلوبة|تفاصيل التسليم|إشعارات الاستلام|الأوامر الجديدة|بنود الأوامر'.split('|')

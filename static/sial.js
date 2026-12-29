@@ -98,8 +98,8 @@ controlView=function(){
  title.insertAdjacentHTML('afterend',`
  <section class="welcome"><h2>${loc('Welcome','مرحباً')}${ar?'،':','} <bdi>${esc(user.username)}</bdi></h2><p>${esc(date)}</p>
  <div>${document.querySelector('.side [data-nav="imports"]')?`<button onclick="go('imports')"><i data-lucide="upload"></i>${loc('Upload files','رفع الملفات')}</button>`:''}
- ${can('reports_view')&&can('accounting_edit')?`<button class="glass" onclick="weeklyPage()"><i data-lucide="file-text"></i>${loc('Weekly PDF','التقرير الأسبوعي')}</button>`:''}</div></section>
- <section class="focus-cards">${cards.map(([label,value,icon,action])=>`<button onclick="${action}"><strong>${fmt(value)}</strong><span>${esc(label)}</span><i data-lucide="${icon}"></i></button>`).join('')}</section>
+ ${policy().weekly&&can('reports_view')&&can('accounting_edit')?`<button class="glass" onclick="weeklyPage()"><i data-lucide="file-text"></i>${loc('Weekly PDF','التقرير الأسبوعي')}</button>`:''}</div></section>
+ <section class="focus-cards">${policy().cards.map(k=>[k,cards[['orders','overdue','documents','shortages'].indexOf(k)]]).filter(([,c])=>c).map(([k,[label,value,icon,action]])=>`<button data-card="${k}" onclick="${action}"><strong>${fmt(value)}</strong><span>${esc(label)}</span><i data-lucide="${icon}"></i></button>`).join('')}</section>
  <details class="card" id="proof-list"><summary>${loc('Receiving documents','مستندات الاستلام')} · ${pending.length}</summary>
  ${pending.length?pending.map(p=>`<div class="proof"><button class="po-link" onclick="openPO(${Number(p.id)})">${esc(p.number)}</button><span>${esc(p.destination)}</span><b>${p.kind}</b></div>`).join(''):loc('No pending documents','لا توجد مستندات معلقة')}</details>`);
  main.querySelector('.experience-hero')?.remove();

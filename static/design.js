@@ -1,6 +1,6 @@
 const NAV_ICONS={control:'layout-dashboard',reports:'chart-no-axes-column',search:'search',ngh:'building-2',recent:'clock',open:'package',delivered:'truck',inventory:'warehouse',imports:'upload',tasks:'list-checks',admin:'settings',problems:'circle-alert'};
 function applyAppearance(){
-  document.documentElement.dataset.theme=localStorage.getItem('sial-theme')||'light';
+  document.documentElement.dataset.theme=localStorage.getItem('sial-theme')||(document.documentElement.dataset.defaultTheme==='auto'?(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'):document.documentElement.dataset.defaultTheme||'light');
   document.documentElement.classList.toggle('sidebar-collapsed',localStorage.getItem('sial-sidebar')==='collapsed');
 }
 function toggleAppearance(){

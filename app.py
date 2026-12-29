@@ -285,7 +285,7 @@ class Task(BaseModel):
     details: str = ''
 
 
-RELEASE='20261228-sial.4'
+RELEASE='20261229-sial.5'
 
 @app.get('/release')
 def release():
@@ -403,8 +403,9 @@ def dashboard_data():
                 reminders.append(line)
                 p['reminder']=True
         batch_rows=rows(c,'''SELECT b.*,b.quantity-COALESCE((SELECT SUM(il.quantity) FROM invoice_lines il JOIN invoices i ON i.id=il.invoice_id WHERE il.batch_id=b.id AND i.status IN ('booked','dispatched')),0) free_quantity FROM batches b ORDER BY b.id DESC''')
+        years=system_settings.settings(c)["shelfYears"]
         for batch in batch_rows:
-            batch["date_review"] = not valid_pair(batch["mfg_date"],batch["expiry_date"])
+            batch["date_review"] = not valid_pair(batch["mfg_date"],batch["expiry_date"],years)
         for line in due_lines:
             po=status_by_id[line['po_id']]
             po['delivered_qty']=max(0,(po['delivered_qty'] or 0)-returns.get(line['id'],0))
@@ -693,6 +694,7 @@ def export_pos():
 import imports  # register workbook import routes
 
 import auth  # register account routes and access control
+import system_settings
 
 import pdf_extract  # register review-only PDF extraction
 

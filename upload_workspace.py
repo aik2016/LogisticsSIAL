@@ -248,7 +248,8 @@ class Approval(BaseModel):
 def submit(review_id:int,value:Approval,request:Request):
     access(request)
     from updates import DOCS
-    from booking_documents import apply_evidence, apply_full_invoice
+    from booking_documents import apply_evidence, apply_full_invoice, read_asn
+    from system_settings import allowed as action_allowed
     allowed={'PO','GR','MRR','RCV','ASN','Invoice','Odoo Invoice','Rejection Form','Delivery Note','Full invoice','Other'}
     if value.kind not in allowed:raise HTTPException(422,'Choose a document type')
     with db() as c:
@@ -264,6 +265,17 @@ def submit(review_id:int,value:Approval,request:Request):
         if value.kind=='Full invoice':
             comparison=__import__('full_invoice').compare_full_invoice(value.text)
             if comparison['po'] and comparison['po']!=po['number']:raise HTTPException(409,'Full invoice PO number does not match selected PO')
+        if value.kind in ('Full invoice','ASN','Odoo Invoice') and value.text != r['extracted']:
+            if value.text.split()!=r['extracted'].split() and not action_allowed(c,request.state.user,'edit'):
+                raise HTTPException(403,'Editing shipment details is disabled for this account')
+            if value.kind == 'Full invoice':
+                original = __import__('full_invoice').compare_full_invoice(r['extracted'])
+                if original['asn_status'] != comparison['asn_status'] or original.get('conflicting_statuses'):
+                    raise HTTPException(409,'Use the ASN status from the original document')
+            elif value.kind == 'ASN':
+                original = read_asn(r['extracted'])
+                if original['status'] != read_asn(value.text)['status'] or original.get('conflicting_statuses'):
+                    raise HTTPException(409,'Use the ASN status from the original document')
         existing=c.execute('SELECT id,po_id,document_type FROM po_documents WHERE sha256=? AND deleted_at IS NULL',(r['sha256'],)).fetchone()
         gr=goods_receipt.parse(r['extracted']) if value.kind=='GR' else None
         if value.evidence_only and (not gr or gr['po']!=po['number'] or not closed_lines(c,gr)):
@@ -287,7 +299,7 @@ def submit(review_id:int,value:Approval,request:Request):
             elif value.kind=='Full invoice':
                 result=apply_full_invoice(c,existing['id'],value.po_id,value.text,request.state.user,comparison)
             elif r['state']=='needs_review' and value.kind in ('ASN','Odoo Invoice'):
-                result=apply_evidence(c,existing['id'],value.po_id,value.kind,value.text,request.state.user)
+                result=apply_evidence(c,existing['id'],value.po_id,value.kind,value.text,request.state.user,confirmed=True)
         else:
             content=r['content']
             if not content.startswith((b'%PDF-',b'\x89PNG',b'\xff\xd8')):raise HTTPException(422,'Use the workbook review workflow for Excel files')
@@ -302,7 +314,7 @@ def submit(review_id:int,value:Approval,request:Request):
                 elif value.kind=='GR':
                     result='Document attached · GR quantities unverified'
                 if value.kind in ('ASN','Odoo Invoice'):
-                    result=apply_evidence(c,doc_id,value.po_id,value.kind,value.text,request.state.user)
+                    result=apply_evidence(c,doc_id,value.po_id,value.kind,value.text,request.state.user,confirmed=True)
                 if value.kind=='Full invoice':result=apply_full_invoice(c,doc_id,value.po_id,value.text,request.state.user,comparison)
                 record(c,request.state.user,'Document submitted',f"{r['filename']}: {result}",value.po_id)
             except Exception:

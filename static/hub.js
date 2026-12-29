@@ -239,7 +239,7 @@ function* pages(){
   }
  }
 }
-function show(print){
+function show(print){if(!permitted('export'))return;
  if(print)return pdfPages(pages(),'Sial-'+view);
  const d=document.createElement('dialog');d.className='hpreview';document.body.append(d);
  d.innerHTML='<div class="hbar"><button class="secondary" onclick="this.closest(\'dialog\').close()">'+t('Close','إغلاق')+'</button><button class="primary" onclick="hub.print()">PDF</button></div>';

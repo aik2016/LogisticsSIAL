@@ -45,6 +45,8 @@ def verify(password, stored):
 
 
 def capability(path,method):
+    if path.startswith('/api/odoo'):return 'inventory_edit'
+    if path=='/api/shortages/export.xlsx':return 'inventory_view'
     if path=='/api/daily':return ''
     if path in ('/api/wording','/api/work-files') or path.startswith('/api/work-files/'):return ''
     if path.startswith('/api/stock-export'):return 'inventory_view'
@@ -106,7 +108,15 @@ async def protect(request:Request,call_next):
     with db() as c:
         user=c.execute('''SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>? AND u.active=1''',(hashlib.sha256(token.encode()).hexdigest(),int(time.time()))).fetchone() if token else None
     if not user: return JSONResponse({'detail':'Sign in required'},status_code=401)
+    import system_settings as config
+    prefs=config.settings()
     request.state.user=dict(user)
+    request.state.preferences=prefs
+    if path.startswith('/api/odoo') and not config.odoo_allowed(user,prefs):
+        return JSONResponse({'detail':'Odoo comparison access required'},status_code=403)
+    action=config.restriction(path.rstrip('/'),request.method,request.query_params)
+    if action and not config.primary(user) and action in prefs['blocked'].get(user['username'],[]):
+        return JSONResponse({'detail':'Your account cannot perform this action ('+action+')'},status_code=403)
     owner = bool(user['is_admin'] and user['username']=='admin')
     if not owner and path.startswith('/api/reference/'):
         try: key=int(path.split('/')[3])
@@ -114,7 +124,7 @@ async def protect(request:Request,call_next):
         with db() as c:
             if c.execute("SELECT 1 FROM evidence WHERE kind='Mail' AND id=?",(key,)).fetchone():
                 return JSONResponse({'detail':'Primary admin only'},status_code=403)
-    if not owner and (path.startswith(('/api/auth/users','/api/admin/','/api/mail/','/api/odoo','/api/reports/recover-prices'))
+    if not owner and (path.startswith(('/api/auth/users','/api/admin/','/api/mail/','/api/reports/recover-prices'))
                       or (path.startswith(('/api/wording','/api/status-options')) and request.method!='GET')):
         return JSONResponse({'detail':'Primary admin only'},status_code=403)
     if not user['is_admin'] and user['permissions']=='ngh_reschedule':
@@ -125,6 +135,7 @@ async def protect(request:Request,call_next):
         if not allowed:return JSONResponse({'detail':'Warehouse access is limited to assigned work'},status_code=403)
     if path not in ('/api/auth/me','/api/auth/password') and not user['is_admin']:
         required=capability(path,request.method)
+        if path=='/api/studio/excel' and set(user['permissions'].split(','))&{'inventory_view','inventory_edit'}:required=''
         if required=='inventory_view' and 'inventory_edit' in user['permissions'].split(','):required=''
         if required=='ngh_reschedule' and 'pos_edit' in user['permissions'].split(','):required=''
         if required and required not in user['permissions'].split(','): return JSONResponse({'detail':f'Permission required: {required}'},status_code=403)
@@ -176,10 +187,12 @@ def login(v:Login,response:Response):
         matches=c.execute('SELECT * FROM users WHERE username=? COLLATE NOCASE AND active=1',(v.username.strip(),)).fetchall()
         user=matches[0] if len(matches)==1 else next((u for u in matches if u['username']==v.username.strip()),None)
         if not user or not verify(v.password,user['password_hash']): raise HTTPException(401,'Invalid username or password')
+        from system_settings import settings
+        lifetime=settings(c)['sessionMinutes']*60
         token=secrets.token_urlsafe(32)
-        c.execute('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)',(hashlib.sha256(token.encode()).hexdigest(),user['id'],int(time.time())+12*3600))
+        c.execute('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)',(hashlib.sha256(token.encode()).hexdigest(),user['id'],int(time.time())+lifetime))
         c.execute('INSERT INTO audit(user_id,action) VALUES(?,?)',(user['id'],'login'))
-    response.set_cookie('session',token,max_age=12*3600,httponly=True,samesite='strict',secure=os.getenv('COOKIE_SECURE','0')=='1')
+    response.set_cookie('session',token,max_age=lifetime,httponly=True,samesite='strict',secure=os.getenv('COOKIE_SECURE','0')=='1')
     return {'username':user['username'],'is_admin':bool(user['is_admin']),'role':user['role'],'permissions':list(PERMISSIONS) if user['is_admin'] else user['permissions'].split(',')}
 
 
@@ -195,7 +208,8 @@ def logout(request:Request,response:Response):
 @app.get('/api/auth/me')
 def me(request:Request):
     u=request.state.user
-    return {'mail_ready':bool(os.getenv('TITAN_ACCOUNT') and os.getenv('TITAN_PASSWORD') and os.getenv('TITAN_SENDERS')),'id':u['id'],'username':u['username'],'is_admin':bool(u['is_admin']),'role':u['role'],'permissions':list(PERMISSIONS) if u['is_admin'] else u['permissions'].split(',')}
+    from system_settings import client_policy
+    return {'policy':client_policy(u,request.state.preferences),'mail_ready':bool(os.getenv('TITAN_ACCOUNT') and os.getenv('TITAN_PASSWORD') and os.getenv('TITAN_SENDERS')),'id':u['id'],'username':u['username'],'is_admin':bool(u['is_admin']),'role':u['role'],'permissions':list(PERMISSIONS) if u['is_admin'] else u['permissions'].split(',')}
 
 
 class UserCreate(BaseModel):
@@ -261,6 +275,8 @@ def update_user(user_id:int,v:UserUpdate,request:Request):
             name=v.username.strip()
             if not name or owner and user_id==owner['id']:raise HTTPException(400,'Primary admin login is reserved or username is empty')
             if c.execute('SELECT 1 FROM users WHERE username=? COLLATE NOCASE AND id<>?',(name,user_id)).fetchone():raise HTTPException(409,'Username already exists')
+            from system_settings import user_changed
+            user_changed(c,target['username'],name)
             c.execute('UPDATE users SET username=? WHERE id=?',(name,user_id))
             c.execute('UPDATE tasks SET assigned_to=? WHERE assigned_to=?',(name,target['username']))
         if v.role=='warehouse' and target['is_admin']:raise HTTPException(400,'Admin accounts cannot use the warehouse role')
@@ -299,6 +315,8 @@ def delete_user(user_id:int,request:Request):
         c.execute('UPDATE po_invoice_numbers SET assigned_by=NULL WHERE assigned_by=?',(user_id,))
         c.execute('UPDATE tasks SET created_by=NULL WHERE created_by=?',(user_id,))
         c.execute('UPDATE daily_log SET member=NULL WHERE member=?',(user_id,))
+        from system_settings import user_changed
+        user_changed(c,target['username'])
         c.execute('DELETE FROM users WHERE id=?',(user_id,))
         c.execute('INSERT INTO audit(user_id,action,target) VALUES(?,?,?)',(request.state.user['id'],'delete_user',target['username']))
     return {'ok':True}

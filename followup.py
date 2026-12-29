@@ -3,6 +3,7 @@
 import json, re, hashlib, secrets
 from collections import defaultdict
 from batch_dates import day, valid_pair
+from system_settings import allowed, primary, settings
 from starlette.concurrency import run_in_threadpool
 from fastapi import Request, UploadFile, HTTPException, Response
 from app import (
@@ -16,7 +17,7 @@ from app import (
     transition_invoice,
     Status,
 )
-from booking_documents import read_asn, field
+from booking_documents import PENDING_STATUSES, read_asn, field, status_key, status_issue
 from intake import extract_text
 
 with db() as c:
@@ -38,18 +39,47 @@ with db() as c:
     c.execute("CREATE TABLE IF NOT EXISTS rejected_asn(id INTEGER PRIMARY KEY REFERENCES appointment(id), actor TEXT, stamp TEXT DEFAULT CURRENT_TIMESTAMP)")
 
 
+def conflicts(source):
+    # Earlier imports flagged Approval Pending as a conflict. Preserve the
+    # uploaded payload and continue enforcing any other conflicting fields.
+    items = source.get("conflicts", [])
+    if status_key(source) in PENDING_STATUSES:
+        return [x for x in items if x.casefold() != "status " + source["status"].casefold()]
+    return items
+
+
+def require_action(c, request, action):
+    if not allowed(c, request.state.user, action):
+        raise HTTPException(403, "Forbidden")
+
+
 @app.post("/api/follow/reject/{key}")
 def reject_asn(key:int,request:Request):
     actor=access(request,"invoice_edit")
     with db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        require_action(c, request, "reject")
         check(c.execute("""INSERT OR IGNORE INTO rejected_asn(id,actor)
             SELECT id,actor FROM appointment WHERE id=? AND actor=? AND invoice IS NULL""",(key,actor)).rowcount,"conflict")
     return {"ok":True}
 
 
-def can_correct(x,b):
-    return (b.get("id") is not None and valid_pair(x.get("manufactured"),x.get("expiry"))
-            and not valid_pair(b.get("mfg_date"),b.get("expiry_date")))
+def can_correct(x, b, years):
+    return (b.get("id") is not None and valid_pair(x.get("manufactured"), x.get("expiry"), years)
+            and not valid_pair(b.get("mfg_date"), b.get("expiry_date"), years))
+
+
+def source_dates(source, batch, config):
+    """Only correct inventory from one unambiguous date pair on the original ASN."""
+    if not batch or conflicts(source) or status_issue(source, config):
+        return None
+    pairs = {(x.get("manufactured"), x.get("expiry")) for x in source.get("lots", [])
+             if x.get("sku") == batch["item_code"] and x.get("batch") == batch["batch_no"]}
+    if len(pairs) != 1:
+        return None
+    mfg, expiry = pairs.pop()
+    if can_correct({"manufactured": mfg, "expiry": expiry}, batch, config["shelfYears"]):
+        return [mfg, expiry]
 
 
 def check(ok, reason="review"):
@@ -108,6 +138,8 @@ def extract(text):
         conflicts=[],
     )
     out["status"] = r["status"]
+    if r.get("conflicting_statuses"):
+        out["conflicting_statuses"] = True
     out["created"] = r.get("created", "")
     statuses = {m.strip().casefold() for m in re.findall(r"(?im)^\s*Status[ \t]*:[ \t]*([^\n]+)", text)}
     out["auto_eligible"] = bool(
@@ -116,7 +148,7 @@ def extract(text):
         and r["lines"] and all(line["booked"] > 0 and
             sum(b["quantity"] for b in line["batches"]) == line["booked"] for line in r["lines"])
     )
-    if r["status"] and r["status"].lower() not in ("approved", "creation pending", "approval pending"):
+    if r["status"] and status_key(r) not in PENDING_STATUSES | {"approved"}:
         out["conflicts"].append("Status " + r["status"])
     for label in (
         "ASN ID",
@@ -227,9 +259,9 @@ def signature(v):
     )
 
 
-def reversal(lot, batch):
+def reversal(lot, batch, years):
     m, e = lot.get("manufactured"), lot.get("expiry")
-    if not valid_pair(m, e) or not batch.get("expiry_date"):
+    if not valid_pair(m, e, years) or not batch.get("expiry_date"):
         return False
     changed = False
     for raw, expected in [(batch.get("mfg_date"), m), (batch["expiry_date"], e)]:
@@ -238,7 +270,7 @@ def reversal(lot, batch):
         if day(raw) != expected[:5] + expected[8:] + "-" + expected[5:7]:
             return False
         changed = True
-    return changed and not valid_pair(batch.get("mfg_date"), batch["expiry_date"])
+    return changed and not valid_pair(batch.get("mfg_date"), batch["expiry_date"], years)
 
 
 @app.post("/api/follow/stock/date-review/{key}")
@@ -246,6 +278,10 @@ def review_dates(key: int, v: dict, request: Request):
     actor = request.state.user["username"]
     with db() as c:
         c.execute("BEGIN IMMEDIATE")
+        config = settings(c)
+        require_action(c, request, "edit")
+        if config["ownerDateFix"] and not primary(request.state.user):
+            raise HTTPException(403, "Primary admin only")
         doc = c.execute(
             "SELECT payload FROM appointment WHERE id=? AND actor=? AND invoice IS NULL AND id NOT IN (SELECT id FROM rejected_asn)", (key, actor)
         ).fetchone()
@@ -254,15 +290,9 @@ def review_dates(key: int, v: dict, request: Request):
         check(batch, "batch")
         before = [batch["mfg_date"], batch["expiry_date"]]
         check(before == v.get("before"), "conflict")
-        check(not json.loads(doc["payload"]).get("conflicts"), "conflict")
-        lots = [
-            x
-            for x in json.loads(doc["payload"])["lots"]
-            if x.get("sku") == batch["item_code"] and x.get("batch") == batch["batch_no"]
-        ]
-        check(len(lots) == 1 and can_correct(lots[0], dict(batch)), "conflict")
-        after = [lots[0]["manufactured"], lots[0]["expiry"]]
-        check(after == v.get("after"), "conflict")
+        source = json.loads(doc["payload"])
+        after = source_dates(source, dict(batch), config)
+        check(after and after == v.get("after"), "conflict")
         c.execute(
             "INSERT INTO batch_date_review(appointment_id,batch_id,actor,before_dates,after_dates) VALUES(?,?,?,?,?)",
             (key, batch["id"], actor, json.dumps(before), json.dumps(after)),
@@ -277,6 +307,8 @@ def fully_issued(c,line):
       JOIN invoices i ON i.id=il.invoice_id WHERE l.id=? AND i.status IN ('gr_issued','uploaded','paid')''',(line,)).fetchone()[0]
 
 def evaluate(c, v, doc):
+    source = json.loads(doc["payload"])
+    config = settings(c)
     errors = []
     for k in ("po", "asn", "invoice", "destination", "delivery", "lots"):
         if not v.get(k):
@@ -288,11 +320,12 @@ def evaluate(c, v, doc):
         and not day(v["supply"])
     ):
         errors.append("dates")
-    if json.loads(doc["payload"]).get("conflicts") and not v.get("verified"):
+    if conflicts(source) and not v.get("verified"):
         errors.append("conflict")
-    source = json.loads(doc["payload"])
-    if source.get("status", "").strip().casefold() != "approved":
-        errors.append("approvalMissing")
+    issue = status_issue(source, config)
+    if issue:
+        errors.append(issue)
+    years = config["shelfYears"]
     lines, batches = balances(c)
     indexed = {(x["item_code"], x["batch_no"]): x for x in batches}
     stock = [indexed.get((x.get("sku"), x.get("batch"))) or {} for x in v["lots"]]
@@ -300,13 +333,11 @@ def evaluate(c, v, doc):
     v["checks"] = [
         dict(
             batch_id=b.get("id"),
-            swapped=reversal(x, b),
-            bad_asn=not valid_pair(x.get("manufactured") or b.get("mfg_date"),x.get("expiry")),
-            fix_stock=can_correct(x,b) and not source.get("conflicts") and any(
-                all(x.get(k)==original.get(k) for k in ("sku","batch","manufactured","expiry"))
-                for original in source.get("lots",[])),
-            date_conflict=valid_pair(b.get("mfg_date"),b.get("expiry_date")) and
-                valid_pair(x.get("manufactured"),x.get("expiry")) and day(b.get("expiry_date"))!=x.get("expiry"),
+            swapped=reversal(x, b, years),
+            bad_asn=not valid_pair(x.get("manufactured") or b.get("mfg_date"),x.get("expiry"),years),
+            fix_stock=source_dates(source,b,config) == [x.get("manufactured"), x.get("expiry")],
+            date_conflict=valid_pair(b.get("mfg_date"),b.get("expiry_date"),years) and
+                valid_pair(x.get("manufactured"),x.get("expiry"),years) and day(b.get("expiry_date"))!=x.get("expiry"),
             expiry=b.get("expiry_date"),
             manufactured=b.get("mfg_date"),
             free=b.get("free"),
@@ -346,7 +377,7 @@ def evaluate(c, v, doc):
         mfg = x.get("manufactured") or b["mfg_date"]
         if not mfg:
             errors.append("manufactured")
-        elif x.get("expiry") and not valid_pair(mfg, x["expiry"]):
+        elif x.get("expiry") and not valid_pair(mfg, x["expiry"], years):
             errors.append("anniversary")
         if (
             not day(x.get("expiry"))
@@ -486,6 +517,8 @@ def inspect(key: int, v: dict, request: Request, confirm: str = ""):
         ).fetchone()
         check(doc)
         source = json.loads(doc["payload"])
+        if confirm:
+            require_action(c, request, "approve")
         if confirm == "automatic":
             # Rebuild from the actor's stored original. Client edits require explicit review.
             v = json.loads(doc["payload"])
@@ -521,15 +554,20 @@ def inspect(key: int, v: dict, request: Request, confirm: str = ""):
             )
             if k in v
         }
+        if confirm and (v.get("verified") or v["lots"] != source["lots"] or any(
+            v.get(k) != source.get(k, "") for k in ("asn","invoice","po","destination","delivery","supply")
+        )):
+            require_action(c, request, "edit")
         result = evaluate(c, v, doc)
-        auto = bool(source.get("auto_eligible") and not source.get("conflicts")
+        auto = bool(status_key(source) == "approved" and source.get("auto_eligible") and not conflicts(source)
                     and result["kind"] in ("new", "partial")
                     and all(x.get("manufactured") and x.get("line") for x in source["lots"]))
         if 'grFull' in result.get('issues',[]):
             result['excluded']=[n for n,x in enumerate(v['lots']) if x.get('blocked')]
             result['reason']='GRs created in full for the item line.'
         if not confirm:
-            return dict(**result, automatic=auto, warehouse=v["warehouse"], checks=v["checks"])
+            return dict(**result, automatic=auto, warehouse=v["warehouse"], checks=v["checks"],
+                        pending=status_key(source) in PENDING_STATUSES, conflicts=conflicts(source))
         if confirm == "automatic":
             check(auto, "conflict")
             confirm = result["kind"]
@@ -778,7 +816,7 @@ def overview(request: Request):
                         **{
                             k: v
                             for k, v in json.loads(a["payload"]).items()
-                            if k in ("delivery", "destination", "warehouse", "supply")
+                            if k in ("delivery", "destination", "warehouse", "supply", "status")
                         },
                     )
                 )

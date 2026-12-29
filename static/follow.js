@@ -320,6 +320,7 @@
               b(h.delivery) +
               ' • ' +
               b(h.filename) +
+              (h.status ? ' · NUPCO ' + b(h.status) : '') +
               '</a>',
           )
           .join(' ← ') +
@@ -399,9 +400,12 @@
     '</button>';
   const labelsMore = {
     grFull:'صدرت مستندات الاستلام لكامل كمية البند.|GRs created in full for the item line.',
-    approvalMissing: 'بانتظار إشعار معتمد من المصدر • لم يُحجز المخزون|Awaiting an approved ASN • No stock reserved',
-    anniversary:
-      "الصلاحية تساوي تاريخ الإنتاج مضافًا إليه خمس سنوات ناقص يوم واحد|Expiry must be five years after manufacture minus one day",
+    approvalMissing: 'تحقق من حالة الإشعار في نوبكو ثم ارفع نسخة صالحة|Check the status in NUPCO and upload an eligible ASN',
+    statusConflict: 'يحتوي الملف على حالات متعارضة. ارفع نسخة واحدة من الإشعار.|This file has conflicting ASN statuses. Upload a single, current copy.',
+    pendingDisabled: 'اعتماد الإشعارات المعلقة متوقف في الإعدادات. ارفع نسخة معتمدة أو راجع المسؤول.|Pending ASNs are disabled in Settings. Upload an approved copy or contact the administrator.',
+    stock: 'راجع الكمية المتاحة في الدفعة أو صحح كمية الإشعار|Check available stock for this batch or correct the ASN quantity',
+    balance: 'الكمية أكبر من المتبقي. تحقق من الحجوزات السابقة.|Quantity exceeds the remaining PO balance. Check existing bookings.',
+    invoice: 'تحقق من مرجع الفاتورة والأمر المرتبط به|Check the invoice reference and its linked PO',
     revision: 'تعديل الشحنة|Shipment revision',
     manufactured: 'الإنتاج|Mfg date',
     warehouse: 'تحقق من مستودع الدفعة|Check batch warehouse',
@@ -410,7 +414,10 @@
     batch: 'تحقق من الدفعة|Check batch',
     conflict: 'تعارض يحتاج مراجعة|Conflicting shipment data',
   };
-  const reason = (k) => labelsMore[k]?.split('|')[ar() ? 0 : 1] || t(k);
+  const reason = (k) => k==='anniversary'
+    ? say('Expiry must be '+policy().shelfYears+' years after manufacture minus one day',
+          'الصلاحية تساوي تاريخ الإنتاج مضافًا إليه '+policy().shelfYears+' سنوات ناقص يوم')
+    : labelsMore[k]?.split('|')[ar() ? 0 : 1] || t(k);
   const lotText = (lots) =>
     lots
       .map((x) => [x.sku, x.batch, x.qty, x.manufactured, x.expiry].filter(Boolean).map(b).join(' · '))
@@ -464,6 +471,10 @@
       change = changed(s),
       duplicate = r.kind === 'duplicate';
     const style = s.saved ? 'done' : ok ? 'ready' : change ? 'changed' : duplicate ? 'duplicate' : 'blocked';
+    const canApprove = permitted('approve');
+    const canCorrect = can('inventory_edit') && permitted('edit') && (!policy().ownerDateFix || isOwner());
+    const canEdit = permitted('edit');
+    const editingHere = editing === i;
     const title = s.saved
       ? say('Approved', 'تم الاعتماد')
       : ok
@@ -496,30 +507,47 @@
                 '</div>',
             )
             .join('') +
-          (stock.bad_asn ? '<div class="asn-swap">'+say('Correct the ASN dates. Expiry must be five years minus one day.','صحح تواريخ الإشعار. الصلاحية خمس سنوات ناقص يوم.')+'</div>' :
+          (stock.bad_asn ? '<div class="asn-swap">'+say('Correct the ASN dates. ','صحح تواريخ الإشعار. ')+esc(reason('anniversary'))+'</div>' :
           stock.date_conflict ? '<div class="asn-swap">'+say('Both date pairs are valid but differ. Verify the batch label.','التاريخان صحيحان ومختلفان. راجع ملصق الدفعة.')+'</div>' :
           stock.fix_stock
             ? '<div class="asn-swap">' +
               say(
-                'ASN dates pass the five-year rule. Stock dates need correction. ',
+                'The ASN dates are valid. Update this batch in inventory? ',
                 'تواريخ الإشعار صحيحة. صحح تواريخ المخزون. ',
               ) +
-              (can('inventory_edit')
+              (canCorrect
                 ? action(say('Fix stock dates', 'تصحيح تواريخ المخزون'), 'correct(' + i + ',' + j + ')')
-                : say(' Ask inventory staff to verify.', ' اطلب من مسؤول المخزون التحقق.')) +
+                : say(' Ask the administrator to verify.', ' اطلب من المسؤول التحقق.')) +
               '</div>'
             : '') +
           '</div>'
         );
       })
       .join('');
-    const detail =
-      ok && repeated(s)
+    const detail = !canApprove && (ok || change)
+      ? say('Ask a user with ASN approval access to book this file.', 'اطلب من مسؤول مخوّل اعتماد هذا الإشعار.')
+      : ok && repeated(s)
         ? say(
             'Multiple files for this ASN. Approve the correct file individually.',
             'عدة ملفات لنفس الإشعار. اعتمد الملف الصحيح منفردًا.',
           )
-        : issues.map(reason).map(esc).join(' · ');
+        : (ok || change) && r.pending
+          ? say('Approve in Sial to reserve stock. NUPCO status stays unchanged.', 'اعتمد في سيال لحجز المخزون. تبقى حالة نوبكو كما هي.')
+          : issues.map(reason).map(esc).join(' · ') || say('Recheck to validate changes.', 'أعد الفحص للتحقق من التعديلات.');
+    const actions = [];
+    if (!s.saved && !duplicate) {
+      if (canEdit) {
+        const editLabel = r.checks?.some(x=>x.bad_asn) ? say('Correct ASN','تصحيح الإشعار') : say('Edit','تعديل');
+        actions.push(action(editingHere ? say('Close','إغلاق') : editLabel, 'edit('+i+')', 'secondary'));
+      }
+      if (!editingHere) {
+        if (!(ok || change)) actions.push(action(say('Recheck','إعادة الفحص'),'recheck('+i+')','secondary'));
+        if (permitted('reject')) actions.push(action(say('Reject','رفض'),'reject('+i+')','danger'));
+        if (canApprove) actions.push(ok || change
+          ? action(say('Approve','اعتماد'),'approve('+i+')','primary')
+          : '<button type="button" aria-describedby="why-asn-'+i+'" disabled>'+say('Approve','اعتماد')+'</button>');
+      }
+    }
     return (
       '<article class="asn-row ' +
       style +
@@ -545,7 +573,7 @@
       t('invoice') +
       ' ' +
       b(s.invoice) +
-      (s.status ? ' · ASN ' + b(s.status) : '') +
+      (s.status ? ' · NUPCO ' + b(s.status) : '') +
       '</div>' +
       rows +
       (change
@@ -557,24 +585,19 @@
           lotText(r.before) +
           '</div>'
         : '') +
-      '<footer><div>' +
-      (s.saved ? tag('saved') : s.error ? b(t(s.error)) : detail) +
+      '<footer><div id="why-asn-'+i+'">' +
+      (s.saved ? tag('saved') : s.error ? b(t(s.error)) : editingHere ? say('Check the edited ASN before approval.', 'افحص التعديلات قبل الاعتماد.') : detail) +
       (s.conflicts?.length && !s.verified ? ' · ' + b(s.conflicts.join(', ')) : '') +
       '</div>' +
-      (!s.saved && !duplicate
-        ? action(editing === i ? say('Close', 'إغلاق') : (s.result?.checks?.some(x=>x.bad_asn)?say('Correct ASN','تصحيح الإشعار'):say('Edit', 'تعديل')), 'edit(' + i + ')') +
-          (editing === i ? '' : (ok || change
-            ? action(say('Approve','اعتماد'),'approve('+i+')','primary')
-            : action(say('Recheck','إعادة الفحص'),'recheck('+i+')')+'<button type="button" disabled>'+say('Approve','اعتماد')+'</button>'))+
-          action(say('Reject','رفض'),'reject('+i+')','danger')
-        : '') +
+      (actions.length ? '<div class="asn-actions">'+actions.join('')+'</div>' : '') +
       '</footer>' +
-      (editing === i ? editor(s, i) : '') +
+      (canEdit && editingHere ? editor(s, i) : '') +
       '</article>'
     );
   }
   labels.inventoryLabel = 'المخزون|Stock';
-  let automatic=false, progress='', query='', cursor=0, failedFiles=[];
+  let bookingMode, progress='', query='', cursor=0, failedFiles=[];
+  const automatic = () => permitted('approve') && (bookingMode ?? policy().autoReserve);
   let bucket=0;
   function category(s){
     if(s.error)return 4;
@@ -584,8 +607,8 @@
   function controls(){
     const counts=[say('Uploaded','المرفوع'),say('Ready','جاهز'),say('Needs review','للمراجعة'),say('Duplicates','مكرر'),say('Failed','تعذر التنفيذ')].map((title,i)=>[title,queue.filter(s=>!i||!s.saved&&category(s)===i).length]);
     return '<div class="dc-panel"><div class="dc-tools">'+
-      action(say('Review first','مراجعة أولاً'),'mode(false)',!automatic?'primary':'')+
-      action(say('Auto-book verified ASNs','حجز المعتمد تلقائيًا'),'mode(true)',automatic?'primary':'')+
+      (permitted('approve') ? action(say('Review first','مراجعة أولاً'),'mode(false)',!automatic()?'primary':'secondary')+
+      action(say('Auto-book verified ASNs','حجز المعتمد تلقائيًا'),'mode(true)',automatic()?'primary':'secondary') : '')+
       '<form data-inbox><input type="search" name="q" aria-label="ASN / PO" placeholder="'+say('ASN, PO or file','الإشعار أو الأمر أو الملف')+'" value="'+esc(query)+'">'+
       '<button '+(busy?'disabled':'')+'>'+say('ASN history','سجل إشعارات الشحن')+'</button></form></div>'+
       (progress?'<strong role="status">'+esc(progress)+'</strong>':'')+
@@ -595,7 +618,7 @@
   }
   async function historyPage(older=false){
     if(busy)return;
-    originals.clear();busy=true;editing=-1;exceptions=false;progress=t('wait');draw();
+    originals.clear();busy=true;editing=-1;exceptions=false;bucket=0;progress=t('wait');draw();
     const session=user;
     try{
       const res=await api('follow/inbox?before='+(older?cursor:0)+'&q='+encodeURIComponent(query));
@@ -626,13 +649,13 @@
       '</div><label>'+say('Choose files','اختيار الملفات')+
       '<input type="file" multiple accept="'+(chosen==='payment'?'.xlsx':'.pdf,.jpg,.jpeg,.png,.xlsx,.eml')+'"  onchange="follow.read(this)" '+(busy?'disabled':'')+'></label></div>'+
       '<div class="dc-choice"><label>'+say('Document type','نوع المستند')+picker(chosen)+'</label><span>'+
-      (automatic?say('Verified ASNs book automatically. Other files require review.','تُحجز إشعارات الشحن المعتمدة تلقائيًا. تُراجع بقية الملفات.'):say('Review each file and change its type before applying.','راجع كل ملف وعدّل نوعه قبل الاعتماد.'))+'</span></div>'+
+      (automatic()?say('Only verified, approved ASNs book automatically. Pending ASNs require your approval.','يُحجز فقط الإشعار المعتمد المطابق تلقائيًا. الإشعار المعلق يتطلب موافقتك.'):say('Review each file before booking.','راجع كل ملف قبل الحجز.'))+'</span></div>'+
       (queue.length===1&&queue[0].type==='odoo'?'':can('invoice_edit')?controls():esc(progress))+
       (queue.length===1&&queue[0].type==='odoo'?fileCard(queue[0],0):queue.length
         ? '<div class="asn-tools">' +
           action(t('all') + ' · ' + queue.filter(x=>!x.saved).length, 'only(false)', !exceptions ? 'selected' : '') +
           action(t('review') + ' · ' + pending, 'only(true)', exceptions ? 'selected' : '') +
-          (valid
+          (valid && permitted('approve')
             ? action(say('Approve all ready', 'اعتماد كل الجاهز') + ' · ' + valid, 'approve(-1)', 'primary')
             : '') +
           '</div>' +
@@ -690,7 +713,7 @@
     const file=originals.get(s);
     const head=file&&!s.saved?'<div class="dc-file"><bdi>'+esc(file.name)+'</bdi>'+picker(s.doc?s.type:'ASN',i,!!s.doc?.workbook)+'</div>':'';
     const excluded=s.result?.excluded||[];
-    if(excluded.length) return '<div class="queue-entry">'+head+card(s,i)+'<div class="op-actions">'+esc(excluded.map(n=>s.lots[n].line+' '+s.lots[n].sku).join(', '))+(excluded.length<s.lots.length?action(say('Exclude received','استبعاد المستلم'),'exclude('+i+')','secondary'):'')+'</div></div>';
+    if(excluded.length) return '<div class="queue-entry">'+head+card(s,i)+'<div class="op-actions">'+esc(excluded.map(n=>s.lots[n].line+' '+s.lots[n].sku).join(', '))+(permitted('edit')&&excluded.length<s.lots.length?action(say('Exclude received','استبعاد المستلم'),'exclude('+i+')','secondary'):'')+'</div></div>';
     if(!s.doc)return head?'<div class="queue-entry">'+head+card(s,i)+'</div>':card(s,i);
     const state=completedDoc(s)?say('Already processed','سبق التعامل معه'):
       !s.type?say('Choose the document type','حدد نوع المستند'):say('Review required','تحتاج مراجعة');
@@ -791,6 +814,7 @@
       if (r.saved) s.saved = r.saved;
       else {
         s.result = r;
+        if (r.conflicts) s.conflicts = r.conflicts;
       }
     } catch (e) {
       if (approve) await checkRow(s);
@@ -798,7 +822,7 @@
     }
   }
   async function approve(index) {
-    if (busy) return;
+    if (busy || !permitted('approve')) return;
     const list = index < 0 ? queue.filter((x) => ready(x) && !repeated(x)) : [queue[index]];
     if (
       !list.length ||
@@ -865,7 +889,7 @@
       await Promise.all(Array.from({length:Math.min(files.length,3)},worker));
       if(target!==queue)return;
       try{await hub.log(files,target,originals,cursorId,reason)}catch(e){toast(e.message)}
-      if(allowAuto&&automatic){
+      if(allowAuto&&automatic()){
         for(const row of target){
           if(target!==queue)return;
           if(ready(row)&&row.result.automatic&&!repeated(row)){
@@ -942,7 +966,7 @@
       scheduleRows=null;
       draw();
     },
-    mode(value){if(!busy){automatic=value;draw()}},
+    mode(value){if(!busy){bookingMode=value;draw()}},
     retry(){read({files:failedFiles})},
     inbox() {
       chosen='';
@@ -1020,6 +1044,6 @@
   const prevLogout = logout;
   logout = function () {
     queue = [];
-    originals.clear();chosen='';automatic=false;failedFiles=[];progress=query="";cursor=0;return prevLogout();
+    originals.clear();chosen='';bookingMode=undefined;failedFiles=[];progress=query="";cursor=0;return prevLogout();
   };
 })();

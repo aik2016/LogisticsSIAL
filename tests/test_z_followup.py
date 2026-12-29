@@ -70,13 +70,98 @@ B{n} 60 25-04-2026 24-04-2031 EA 100%"""
         return self.client.get("/api/follow/overview").json()
 
     def test_approval_gate(self):
-        with patch("followup.extract_text", return_value="ASN ID: 001-001-001\nStatus: Creation Pending"):
+        with patch("followup.extract_text", return_value="ASN ID: 001-001-001\nStatus: Rejected"):
             draft = self.client.post("/api/follow/read", files={"file": ("pending.pdf", b"%PDF-pending")}).json()
         draft["status"] = "Approved"
         self.assertIn("approvalMissing", self.inspect(draft)["issues"])
         history = self.client.get("/api/follow/inbox?q=pending.pdf").json()
         self.assertEqual(history["records"][0]["id"], draft["id"])
         self.assertFalse(history["records"][0]["saved"])
+        with patch("followup.extract_text", return_value="ASN ID: 001-001-002\nStatus: Approval Pending\nStatus: Rejected"):
+            mixed = self.client.post("/api/follow/read", files={"file": ("mixed.pdf", b"%PDF-mixed")}).json()
+        self.assertIn("statusConflict", self.inspect(dict(mixed, verified=True))["issues"])
+
+    def test_legacy_pending_requires_submit(self):
+        from booking_documents import apply_evidence
+        text = """ASN ID: 5060-123456-112233
+Status: Approval Pending
+PO Number: 4600999889
+Invoice Number: T-INV-99889
+Ship To: Makkah
+Delivery Date: 31-12-2028
+RIM-801
+00001 x x x 01-02-2029 100 60 40
+LEGACY9E 60 09-05-2026 08-05-2031 EA 100%"""
+        with db() as c:
+            user = c.execute("SELECT * FROM users WHERE username='follow-test'").fetchone()
+            po = c.execute("INSERT INTO pos(number,kind,added_from_pdf) VALUES('4600999889','tender',1)").lastrowid
+            c.execute("INSERT INTO po_lines(po_id,line_no,item_code,quantity,due_date) VALUES(?,'1','RIM-801',100,'2029-01-01')", (po,))
+            c.execute("INSERT INTO batches(item_code,batch_no,mfg_date,expiry_date,quantity) VALUES('RIM-801','LEGACY9E','2026-05-09','2031-05-08',60)")
+            doc = c.execute("INSERT INTO po_documents(po_id,filename,stored_name,sha256,document_type) VALUES(?,'a.pdf','legacy9','legacy9','ASN')",(po,)).lastrowid
+            self.assertIn('Upload Center', apply_evidence(c,doc,po,'ASN',text,user))
+            with patch('system_settings.settings', return_value={'pendingAsn':False,'shelfYears':5}):
+                self.assertIn('settings', apply_evidence(c,doc,po,'ASN',text,user,confirmed=True))
+            with patch('system_settings.settings', return_value={'pendingAsn':True,'shelfYears':4}):
+                self.assertIn('Shelf life', apply_evidence(c,doc,po,'ASN',text,user,confirmed=True))
+            with patch('system_settings.allowed', return_value=False):
+                self.assertIn('approve bookings', apply_evidence(c,doc,po,'ASN',text,user,confirmed=True))
+            self.assertFalse(c.execute('SELECT 1 FROM invoices WHERE po_id=?',(po,)).fetchone())
+        with patch('upload_workspace.extract_text',return_value=text):
+            preview=self.client.post('/api/uploads/preview',files={'file':('legacy.pdf',b'%PDF-legacy-confirm-test')})
+        url = f"/api/uploads/{preview.json()['id']}/submit"
+        request = dict(kind='ASN',po_id=po,text=text)
+        self.assertEqual(self.client.post(url,json=dict(request,text=text.replace("Approval Pending","Approved"))).status_code,409)
+        self.assertEqual(self.client.post(url,json=request).json()['result'],'Booked')
+        with db() as c:
+            self.assertEqual(c.execute('SELECT COUNT(*) FROM invoices WHERE po_id=?',(po,)).fetchone()[0],1)
+            evidence = c.execute("SELECT evidence FROM po_documents WHERE filename='legacy.pdf' AND po_id=?", (po,)).fetchone()[0]
+            self.assertEqual(json.loads(evidence)["status"],"Approval Pending")
+
+    def test_pending_requires_explicit_confirmation(self):
+        for n, status in enumerate(("Creation Pending","Approval Pending")):
+            with self.subTest(status=status):
+                number = "460099988" + str(n)
+                batch = f"Z{n}E"
+                with db() as c:
+                    po = c.execute("INSERT INTO pos(number,kind,added_from_pdf) VALUES(?,'tender',1)", (number,)).lastrowid
+                    c.execute("INSERT INTO po_lines(po_id,line_no,item_code,quantity,due_date) VALUES(?,'1','RIM-801',100,'2029-01-01')", (po,))
+                    c.execute("INSERT INTO batches(item_code,batch_no,mfg_date,expiry_date,quantity) VALUES('RIM-801',?,'2026-05-09','2031-05-08',60)", (batch,))
+                text = f"""ASN ID: 5060-123456-88888{n}
+Status: {status}
+PO Number: {number}
+Invoice Number: T-INV-2026-0888{n}
+Ship To: Makkah
+Delivery Date: 31-12-2028
+RIM-801
+00001 x x x 01-02-2029 100 60 40
+{batch} 60 09-05-2026 08-05-2031 EA 100%"""
+                with patch("followup.extract_text", return_value=text):
+                    draft = self.client.post("/api/follow/read", files={"file": ("pending.pdf", b"%PDF-"+text.encode())}).json()
+                path = "/api/follow/check/" + str(draft["id"])
+                draft["status"] = "Approved"  # A client cannot replace the source status.
+                result = self.inspect(draft)
+                self.assertTrue(result["pending"])
+                self.assertFalse(result["automatic"])
+                self.assertEqual(result["kind"], "partial")
+                self.assertEqual(self.client.post(path+"?confirm=automatic", json=draft).status_code, 409)
+                with patch('followup.settings', return_value={'pendingAsn':False,'shelfYears':5}):
+                    self.assertIn('pendingDisabled', self.inspect(draft)['issues'])
+                    self.assertEqual(self.client.post(path+"?confirm=partial", json=draft).status_code, 409)
+                with patch('followup.settings', return_value={'pendingAsn':True,'shelfYears':4}):
+                    self.assertIn('anniversary', self.inspect(draft)['issues'])
+                with patch('followup.allowed',return_value=False):
+                    self.assertEqual(self.client.post(path+"?confirm=partial", json=draft).status_code, 403)
+                    self.assertEqual(self.client.post("/api/follow/reject/"+str(draft['id']),json={}).status_code,403)
+                with patch('followup.allowed',side_effect=lambda c,u,a:a!='edit'):
+                    self.assertEqual(self.client.post(path+"?confirm=partial", json=dict(draft, invoice='OTHER')).status_code, 403)
+                self.assertIn('stock', self.inspect(dict(draft,lots=[dict(draft['lots'][0],qty=70)]))['issues'])
+                with db() as c:
+                    self.assertFalse(c.execute('SELECT 1 FROM invoices WHERE po_id=?',(po,)).fetchone())
+                saved = self.inspect(draft, "partial")["saved"]
+                recorded = next(x for x in self.overview()['shipments'] if x['id']==saved)
+                self.assertEqual(recorded["history"][0]["status"],status)
+                self.assertEqual(recorded["lots"][0]["qty"],60)
+                self.assertEqual(self.client.post(path+"?confirm=partial", json=draft).status_code,409)
 
     def test_book(self):
         v = self.preview()
@@ -171,8 +256,10 @@ B3 10 10-01-2025 09-01-2030 EA 100%"""
         self.assertTrue(result["checks"][0]["swapped"])
         path = "follow/stock/date-review/" + str(v["id"])
         data = dict(batch_id=bid, before=["2025-10-01", "2030-09-01"], after=["2025-01-10", "2030-01-09"])
-        self.post(path, data)
-        self.assertEqual(self.client.post("/api/" + path, json=data).status_code, 409)
+        self.assertEqual(self.client.post("/api/" + path, json=data).status_code, 403)
+        with patch('followup.settings', return_value={'ownerDateFix':False,'shelfYears':5}):
+            self.post(path, data)
+            self.assertEqual(self.client.post("/api/" + path, json=data).status_code, 409)
         self.assertEqual(self.inspect(v)["kind"], "partial")
         with db() as c:
             self.assertEqual(

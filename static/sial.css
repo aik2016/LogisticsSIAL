@@ -48,9 +48,9 @@ body:has(.entrance) .release-info{display:none}
 #app .welcome .glass{background:#063727bf;border:2px solid white;color:white}
 #app .focus-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(20%,210px),1fr));gap:16px;margin:18px 0}
 #app .focus-cards button{position:relative;display:flex;flex-direction:column;align-items:start;justify-content:center;text-align:start;gap:12px;min-height:clamp(155px,14vw,220px);border-radius:20px;padding:clamp(15px,1.6vw,28px);border:none;background:linear-gradient(120deg,#023c25,#096043);color:white;white-space:normal;overflow:hidden}
-#app .focus-cards button:nth-child(2){background:#ffded3;color:#8b2317}
-#app .focus-cards button:nth-child(3){background:#e8dffd;color:#432173}
-#app .focus-cards button:nth-child(4){background:#cef6d9;color:#08452a}
+#app .focus-cards button[data-card="overdue"]{background:#ffded3;color:#8b2317}
+#app .focus-cards button[data-card="documents"]{background:#e8dffd;color:#432173}
+#app .focus-cards button[data-card="shortages"]{background:#cef6d9;color:#08452a}
 .focus-cards strong{font-size:clamp(44px,5vw,82px);line-height:1;letter-spacing:-.04em}
 .focus-cards span{font-size:clamp(17px,1.45vw,24px);line-height:1.2;font-weight:800;max-width:76%}
 #app .focus-cards svg{position:absolute;inset-inline-end:5%;bottom:10%;width:23%;height:auto;opacity:.46;stroke-width:1.5}

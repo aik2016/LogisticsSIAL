@@ -1,0 +1,95 @@
+/* Inventory — keep period, calculation and downloads distinct at every width. */
+#app .main .shortages5,
+#app .minimum5 {
+  --gap-fill: #dcf4e7;
+  --gap-warn: #94411d;
+  background: var(--surface);
+  color: var(--ink);
+  padding: clamp(14px, 2vw, 24px);
+  min-width: 0;
+}
+:root[data-theme=dark] #app :is(.shortages5,.minimum5) {
+  --gap-fill: #164338;
+  --gap-warn: #ffc796;
+}
+#app .shortages5 header h3 {font-size: 1.25rem}
+#app .shortages5 :is(.gap-exports,.gap-controls,[role=group]) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+#app .shortages5 .gap-exports button {min-width: 80px}
+#app .shortages5 .gap-controls {
+  margin: 18px 0;
+  padding-block-start: 16px;
+  border-block-start: 1px solid var(--line);
+  gap: 12px;
+}
+#app .shortages5 select {width: auto; min-width: min(220px,100%); max-width: 100%; margin: 0}
+#app .shortages5 [role=group] {
+  background: var(--soft);
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  padding: 3px;
+  gap: 3px;
+  flex-wrap: nowrap;
+}
+#app .shortages5 [data-mode] {
+  flex: 1;
+  min-height: 36px;
+  padding: 6px 16px;
+  color: var(--ink);
+  font-size: .89rem;
+  font-weight: 650;
+  border-radius: 10px;
+  border: none;
+  background: transparent;
+}
+#app .shortages5 [aria-pressed=true] {color: white; background: #07543f; box-shadow: 0 2px 4px #07382220}
+#app .shortages5 [data-mode]:focus-visible {outline: 3px solid #2ead9c; outline-offset: 2px}
+#app .shortages5 .gap-balance {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 30px;
+  background: var(--soft);
+  border-radius: 13px;
+  padding: 16px 20px;
+}
+#app .gap-balance span {font-size: .9rem; font-weight: 650}
+#app .gap-balance strong {display: block; font-size: 1.65rem; line-height: 1.2; font-variant-numeric: tabular-nums}
+#app .gap-balance small {font-size: .9rem; font-weight: 600}
+#app .gap-balance p {flex: 1 1 280px; margin: 0; line-height: 1.55; color: var(--ink); font-size: .91rem}
+#app .gap-empty {padding: 24px 12px; text-align: center; color: var(--sub)}
+#app :is(.shortages5,.minimum5) .s-grid {border-color: var(--line); border-radius: 13px}
+#app :is(.shortages5,.minimum5) table {min-width: 100%; border-collapse: separate; border-spacing: 0}
+#app :is(.shortages5,.minimum5) :is(td,th) {
+  white-space: nowrap;
+  padding: 12px 14px;
+  border-color: var(--line);
+  text-align: end;
+}
+#app :is(.shortages5,.minimum5) th {background: #0c483b; color: white}
+#app :is(.shortages5,.minimum5) tr {background: var(--surface); color: var(--ink)}
+#app :is(.shortages5,.minimum5) tbody tr:nth-child(even) {background: color-mix(in srgb,var(--soft) 60%,var(--surface))}
+#app :is(.shortages5,.minimum5) tbody tr:hover {background: var(--soft)}
+#app :is(.shortages5,.minimum5) :is(td,th):first-child {text-align: start}
+#app .shortages5 #needs tbody tr:last-child {background: var(--gap-fill); font-weight: 800}
+#app .shortages5 #needs tbody tr:last-child td {position: sticky; bottom: 0; background: inherit; border-bottom: 0}
+#app :is(.shortages5,.minimum5) td:last-child {color: var(--gap-warn); font-weight: 750}
+#app .shortages5 #needs :is(td,th):first-child {position: sticky; inset-inline-start: 0; border-inline-end: 1px solid var(--line)}
+#app .shortages5 #needs td:first-child {background: inherit; z-index: 1}
+#app .shortages5 #needs th {z-index: 2}
+#app .shortages5 #needs th:first-child {z-index: 3}
+#app .shortages5 .po-link {padding: 0; color: var(--ink); text-decoration: underline; text-decoration-color: #75bc9c; text-underline-offset: 4px}
+#app .minimum5 {border: 1px solid var(--line); border-radius: 16px; margin-block-end: 16px}
+#app .minimum5 summary {font-weight: 750; color: var(--gap-warn); cursor: pointer}
+#app .minimum5 p {font-size: .9rem; line-height: 1.45; margin: 10px 0}
+@media (max-width: 650px) {
+  #app .shortages5 :is(.gap-exports,[role=group],select) {width: 100%}
+  #app .shortages5 .gap-exports button {flex: 1; min-width: 0; padding-inline: 8px}
+  #app .shortages5 [data-mode] {padding-inline: 6px}
+  #app .shortages5 .gap-balance {padding: 14px}
+  #app :is(.shortages5,.minimum5) :is(td,th) {padding: 10px}
+}

@@ -6,6 +6,7 @@ function releasePanel(head,actions,body){
  return `<section class="s-panel"><header><h3>${esc(head)}</h3><div class="s-tools">${actions}</div></header>${body}</section>`
 }
 function stockLink(){
+ if(!permitted('export'))return '';
  return `<a class="button secondary" href="/api/stock-export?ar=${lang==='ar'}">${loc('Export stock','تصدير المخزون')}</a>`
 }
 function releaseReport(main,k){
@@ -18,21 +19,27 @@ function releaseReport(main,k){
  host.querySelector('input').oninput=e=>host.querySelectorAll('tbody tr').forEach(r=>r.hidden=!r.textContent.toLowerCase().includes(e.target.value.trim().toLowerCase()))
 }
 'use strict';
-function weekModel(r){
+function weekModel(r,t=loc,number=fmt){
  const groups=[
-  ['del',loc('Deliveries','التسليمات'),[tr('po'),tr('item'),loc('Qty','الكمية'),loc('Unit SAR','سعر الوحدة'),loc('Value SAR','القيمة بالريال')],r.deliveries,x=>[x.po,x.item,x.qty,x.price,x.amount]],
-  ['orders',loc('New purchase orders','أوامر الشراء الجديدة'),[tr('po'),loc('Destination','الوجهة'),loc('Items and quantities','الأصناف والكميات'),loc('Value SAR','القيمة بالريال')],r.orders,x=>[x.po,x.address||x.region,r.details.filter(d=>d.po===x.po).map(d=>d.item+' × '+fmt(d.qty)).join(' · '),x.value]],
-  ['gr',loc('Goods receipts','إشعارات الاستلام'),['GR',tr('po'),loc('Invoice','الفاتورة'),loc('Date','التاريخ')],r.receipts,x=>[x.gr,x.po,x.invoice,x.day]],
-  ['proof',loc('Receiving documents','مستندات الاستلام'),[tr('po'),loc('Destination','الوجهة'),loc('Required','المطلوب')],missingProof(),x=>[x.number,x.destination,x.kind]],
-  ['issues',loc('Unresolved problems','المشكلات المفتوحة'),[tr('po'),loc('Problem','المشكلة'),tr('status')],can('issue_edit')?problemData.problems.filter(p=>p.status!=='resolved'):[],x=>[x.po_number,x.remarks,problemLabel('status',x.status)]],
-  ['stock',loc('Warehouse shortages','نقص المستودع'),[tr('item'),loc('Shortfall','العجز'),loc('Expected','التوريد المتوقع')],[],x=>x],
-  ['notes',loc('Management notes','ملاحظات الإدارة'),[loc('Notes','ملاحظات')],[],x=>x]
+  ['del',t('Deliveries','التسليمات'),r.deliveries,x=>[x.po,x.item,number(x.qty),x.price,x.amount]],
+  ['orders',t('New purchase orders','أوامر الشراء الجديدة'),r.orders,x=>[x.po,x.address||x.region,r.details.filter(d=>d.po===x.po).map(d=>d.item+' × '+number(d.qty)).join(' · '),x.value]],
+  ['uploads',t('GR invoice uploads','رفع فواتير الاستلام'),r.invoiceChecks||[],x=>[x.po,x.gr,x.invoice,invoiceAnswerLabel(x.answer,t),x.sap?'NUPCO #'+x.sap:'']],
+  ['gr',t('Goods receipts','إشعارات الاستلام'),r.receipts,x=>[x.gr,x.po,x.invoice,x.day]],
+  ['asns',t('ASNs updated','إشعارات الشحن المحدثة'),r.activity.asns,x=>[x.asn,x.po]],
+  ['created',t('New issues','المشكلات الجديدة'),r.activity.created||[],x=>[x.po,x.remarks]],
+  ['proof',t('Receiving documents','مستندات الاستلام'),missingProof(),x=>[x.number,x.destination,x.kind]],
+  ['issues',t('Unresolved problems','المشكلات المفتوحة'),can('issue_edit')?problemData.problems.filter(p=>p.status!=='resolved'):[],x=>[x.po_number,x.remarks,problemVocabulary.status[x.status]?t(...problemVocabulary.status[x.status]):x.status]],
+  ['stock',t('Warehouse shortages','نقص المستودع'),[],x=>[x[0],number(x[1]),x[2]]],
+  ['notes',t('Management notes','ملاحظات الإدارة'),[],x=>x],
+  ['plans',t('Next steps','الخطوات القادمة'),[],x=>x]
  ];
- return groups.map(([id,title,head,rows,cells])=>({id,title,head,rows,cells,omit:new Set()}));
+ if(r.activity.team)groups.push(['team',t('Team highlights','إنجازات الفريق'),r.activity.team,
+  x=>[x.username,x.day,x.done,x.blockers&&t('Problem — ','مشكلة — ')+x.blockers,x.plans&&t('Next — ','التالي — ')+x.plans]]);
+ return groups.map(([id,title,rows,cells])=>({id,title,rows,cells,omit:new Set()}));
 }
 const releaseShell=shell;
 shell=function(content,...args){
- if(view==='inventory')content=releasePanel(loc('Physical stock','الرصيد الفعلي'),stockLink()+(isOwner()?`<label class="button primary">${loc('Compare Odoo','مقارنة أودو')}<input type="file" hidden accept=".xlsx" onchange="compareOdoo(this)"></label>`:''),'<div id="s-compare"></div>')+content;
+ if(view==='inventory')content=releasePanel(loc('Physical stock','الرصيد الفعلي'),stockLink()+(canOdoo()?`<label class="button primary">${loc('Compare Odoo','مقارنة أودو')}<input type="file" hidden accept=".xlsx" onchange="compareOdoo(this)"></label>`:''),'<div id="s-compare"></div>')+content;
  const work=['studio','tasks'].includes(view)&&user?.role!=='warehouse';
  if(work)content='<div id="s-work"></div>'+content;
  releaseShell(content,...args);
@@ -52,7 +59,7 @@ function compareOdoo(input){
 }
 async function drawOdoo(host,file,review){
  const h=document.createElement('div');h.className='odoo';host.replaceChildren(h);
- if(!isOwner()){h.textContent=loc('The primary administrator must review Odoo stock.','مراجعة مخزون أودو متاحة للمسؤول الرئيسي فقط');return}
+ if(!canOdoo()){h.textContent=loc('Ask the administrator for Odoo access.','اطلب صلاحية أودو من المسؤول الرئيسي');return}
  const fd=new FormData();fd.append('file',file);
  h.innerHTML='<progress></progress>';
  try{
@@ -69,14 +76,15 @@ async function drawOdoo(host,file,review){
  const eligible=rows.filter(x=>x.ok),selected=new Set();
  const groups={changes:loc('Changes','التعديلات'),blocked:loc('Check','للمراجعة'),match:loc('Matched','المطابق'),all:loc('All','الكل')};
  let filter=eligible.length?'changes':rows.some(x=>x.group==='blocked')?'blocked':'match',col=0,dir=1;
- h.innerHTML=`<div class="s-banner"><strong>Odoo · Zarys</strong><span>${loc('On hand','الرصيد الفعلي')} <bdi>${fmt(r.rows.reduce((a,b)=>a+(b.qty||0),0))}</bdi></span></div>
+ h.innerHTML=`<div class="s-banner"><strong>Odoo · ${esc(r.scope?.suffix==='E'?'Zarys':'*'+(r.scope?.suffix||policy().batchSuffix))}</strong><span>${loc('On hand','الرصيد الفعلي')} <bdi>${fmt(r.rows.reduce((a,b)=>a+(b.qty||0),0))}</bdi></span></div>
  <p>${loc('Physical stock across all WH locations. Reservations stay in place. Only checked changes will be applied.','الرصيد الفعلي لجميع مواقع المستودع. تبقى الحجوزات محفوظة وتعتمد التغييرات المحددة فقط.')}</p>
  <div class="s-tools">${Object.entries(groups).map(([k,v])=>`<button data-filter="${k}">${v} · ${rows.filter(x=>k==='all'||x.group===k).length}</button>`).join('')}
  <input type="search" placeholder="${loc('Item or batch','الصنف أو الدفعة')}"><button class="secondary" data-export>Excel</button></div>
  <div class="o-table"></div><div class="s-tools o-foot"><strong></strong><button class="secondary" data-dismiss>${loc('Close','إغلاق')}</button><button class="primary" data-apply></button></div><p role="alert"></p>`;
  const $=s=>h.querySelector(s),apply=$('[data-apply]'),search=$('input[type=search]');
  const count=()=>{
- apply.disabled=!selected.size;
+ apply.disabled=!selected.size||!permitted('approve');
+ if(!permitted('approve'))apply.title=loc('Approval access required','تحتاج إلى صلاحية الاعتماد');
  apply.textContent=loc('Approve selected','اعتماد المحدد')+' · '+selected.size;
  $('.o-foot strong').textContent=loc('Selected change','صافي التغيير')+'  '+fmt(eligible.reduce((a,x)=>a+(selected.has(x.i)?x.values[6]:0),0));
  };
@@ -106,6 +114,7 @@ async function drawOdoo(host,file,review){
  }
  search.oninput=paint;paint();
  if(review)host.scrollIntoView({block:'start'});
+ $('[data-export]').hidden=!permitted('export');
  $('[data-export]').onclick=()=>workbook('Sial-Odoo',[labels,...rows.map(x=>x.values.map(v=>v??'—'))]);
  $('[data-dismiss]').onclick=()=>{host.replaceChildren();if(review){host.remove();uploadCurrent=null}};
  apply.onclick=async()=>{

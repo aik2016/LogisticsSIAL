@@ -1158,6 +1158,8 @@ def review_asn(task_id:int,v:ASNReview,request:Request):
     with db() as c:
         task=c.execute("SELECT * FROM tasks WHERE id=? AND task_type='asn_booking'",(task_id,)).fetchone()
         if not task:fail('ASN task not found',404)
+        from system_settings import allowed
+        if not allowed(c,request.state.user,'approve' if v.action=='accept' else 'reject'):fail('Review action restricted',403)
         if task['status']!='submitted':fail('Only submitted ASN tasks can be reviewed')
         if v.action=='accept':
             po=c.execute('SELECT kind FROM pos WHERE id=?',(task['po_id'],)).fetchone()

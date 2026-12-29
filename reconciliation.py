@@ -217,6 +217,9 @@ def decide(key:int,request:Request,v:dict):
     if outcome not in ('Approve','Reject','Later','Investigate','Ignore','Verified'):raise HTTPException(422)
     with db() as c:
         c.execute('BEGIN IMMEDIATE')
+        from system_settings import allowed
+        if not allowed(c,request.state.user,{'Approve':'approve','Reject':'reject'}.get(outcome,'edit')):
+            raise HTTPException(403,'Review action restricted')
         reports={}
         for choice in v['choices']:
             selected=choice.get('source',key)

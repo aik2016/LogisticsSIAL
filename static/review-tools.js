@@ -1,5 +1,5 @@
 'use strict';
-async function workbook(name,values){
+async function workbook(name,values){if(!permitted('export'))return;
  const r=await fetch('/api/studio/excel',{method:'POST',headers:{'Content-Type':'application/json','X-Logistics-Request':'1'},body:JSON.stringify(values)});
  if(!r.ok)return toast(r.statusText);
  const a=document.createElement('a');a.href=URL.createObjectURL(await r.blob());a.download=name+'.xlsx';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)
@@ -69,7 +69,7 @@ function editWords(key=''){
 }
 const studioShell=shell;
 shell=function(content,...args){
- if(view==='admin'&&isOwner())content='<div class="op-actions"><button class="primary" onclick="editWords()">إدارة الترجمة</button></div>'+content;
+ if(view==='admin'&&isOwner())content='<div class="op-actions"><button class="primary" onclick="systemPreferences()">'+loc('System settings','إعدادات النظام')+'</button><button class="secondary" onclick="editWords()">'+loc('Translations','إدارة الترجمة')+'</button></div>'+content;
  studioShell(content,...args)
 };
 let studioData=[],studioTable=[],studioTitle='';
@@ -143,7 +143,7 @@ paintScheduleImages=function(){
  ${change?loc('Recorded changes since tracking began. Earlier history may be incomplete.','التغييرات منذ بدء التتبع. قد يكون السجل السابق ناقصاً.'):money?loc('Totals exclude unpriced lines. Select a price to verify it.','الإجماليات تستثني البنود بلا سعر. اختر السعر للتحقق منه.') :''}
  <div class="op-scroll"><table>${studioTable.map((row,i)=>'<tr class="'+(!i||i>=subtotal?'sum':'')+'">'+row.map((v,j)=>'<td>'+(ids[i]&&j===6&&user.is_admin?`<button class="secondary" onclick="priceStudio(${ids[i]})">${esc(String(v))}</button>`:esc(String(v)))+'</td>').join('')+'</tr>').join('')}</table></div>`
 };
-function imageStudio(pdf=false){
+function imageStudio(pdf=false){if(!permitted('export'))return;
  const pages=[];
  const sizes=[325,560,200,180,225,175,200,175];
  for(let i=1;i<studioTable.length;i+=26){

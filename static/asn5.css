@@ -1,0 +1,30 @@
+/* Keep one set of decisions for the entire document. */
+#app #fq .asn-row header {gap:16px;padding:18px 20px 10px}
+#app #fq .asn-row header>div:first-child {display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-width:0}
+#app #fq .asn-row header a {color:var(--ink);overflow-wrap:anywhere;font-size:19px}
+#app #fq .asn-route {border-inline-start:0;padding:0;background:none;gap:28px}
+#app #fq .asn-route small {margin-bottom:5px;color:var(--sub);opacity:1}
+#app #fq .asn-line {gap:14px;padding:14px 20px;font-variant-numeric:tabular-nums;background:#7f9c9010}
+#app #fq .asn-line small {font-size:13px}
+#app #fq .asn-line .dispute {border-radius:6px;padding:4px 8px;width:fit-content}
+#app #fq .asn-row footer {gap:14px;padding:16px 20px}
+#app #fq .asn-row footer .asn-actions {
+ display:flex;flex:0 1 auto;justify-content:end;
+ align-items:center;gap:8px;flex-wrap:wrap;max-width:100%
+}
+#app #fq .asn-actions button {min-height:44px;flex:1 0 auto;min-width:104px}
+#app #fq .asn-actions button:disabled {background:var(--soft);color:var(--sub);border-color:var(--line)}
+#app #fq .asn-row .asn-edit {background:#8bbba113;border:1px solid var(--line)}
+#app #fq .asn-edit .primary {margin-inline-start:auto}
+#app #fq .asn-edit [data-lot] {position:relative}
+#app #fq .asn-edit [data-lot]::before {display:flex;align-items:center;min-height:38px;font-size:17px}
+#app #fq .asn-edit .remove {position:absolute;inset-inline-end:0;top:16px}
+#app #fq .queue-entry:has(.asn-row) .dc-file {background:none;box-shadow:none;border:0;margin-bottom:0;padding:10px 4px;font-size:13px;color:var(--sub)}
+@media(max-width:720px){
+ #app #fq .asn-row footer .asn-actions {flex-basis:100%;display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+ #app #fq .asn-row footer .asn-actions button {min-width:0}
+ #app #fq .asn-actions button:last-child:nth-child(odd) {grid-column:1/-1}
+ #app #fq .asn-route {width:100%;display:grid;grid-template-columns:1fr auto;gap:12px}
+ #app #fq .asn-line>div:first-child {grid-column:1/-1}
+ #app #fq .asn-edit .primary {flex-grow:1}
+}

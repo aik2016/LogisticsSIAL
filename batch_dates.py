@@ -1,4 +1,5 @@
 """Shared inventory and ASN shelf-life rule."""
+from calendar import isleap
 import json
 from datetime import date, datetime, timedelta
 
@@ -12,11 +13,11 @@ def day(s):
     return ""
 
 
-def valid_pair(mfg, expiry):
+def valid_pair(mfg, expiry, years=5):
     try:
         made = date.fromisoformat(day(mfg))
         # Clamp 29 February to the last day of February before subtracting a day.
-        anniversary = made.replace(year=made.year + 5, day=28 if (made.month, made.day) == (2, 29) else made.day)
+        anniversary = made.replace(year=made.year + years, day=28 if (made.month, made.day) == (2, 29) and not isleap(made.year + years) else made.day)
         return day(expiry) == (anniversary - timedelta(days=1)).isoformat()
     except ValueError:
         return False

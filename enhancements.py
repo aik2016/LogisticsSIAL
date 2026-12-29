@@ -29,6 +29,21 @@ def record(c, user, title, detail, po_id=None):
     c.execute('INSERT INTO audit(user_id,action,target) VALUES(?,?,?)', (user['id'], title, detail))
 
 
+def notification_filter(user,prefs):
+    if prefs['recipients'] is not None and user['username'] not in prefs['recipients']:return '0',[]
+    events=prefs['events']
+    if not events:return '0',[]
+    base,args=visible(user)
+    group="""CASE
+      WHEN n.title LIKE '%problem%' OR n.title LIKE '%issue%' THEN 'problems'
+      WHEN n.title LIKE '%assignment%' OR n.title LIKE 'Task%' THEN 'tasks'
+      WHEN n.title LIKE 'PO %' OR n.title LIKE 'Tender%' THEN 'orders'
+      WHEN n.title LIKE 'Booking%' OR n.title LIKE 'Invoice%' THEN 'bookings'
+      WHEN n.title LIKE 'Document%' THEN 'documents'
+      WHEN n.title LIKE 'Inventory%' OR n.title LIKE 'Packing%' THEN 'inventory'
+      WHEN n.title LIKE 'User%' THEN 'accounts' ELSE 'other' END"""
+    return f"({base}) AND ({group}) IN ({','.join('?' for _ in events)})",[*args,*events]
+
 def visible(user):
     # Administrators see all activity. Staff see their actions and assigned POs.
     if user['is_admin']: return '1=1', []
@@ -37,7 +52,7 @@ def visible(user):
 
 @app.get('/api/notifications')
 def notifications(request: Request):
-    clause, args = visible(request.state.user)
+    clause, args = notification_filter(request.state.user,request.state.preferences)
     with db() as c:
         return [dict(r) for r in c.execute(f'''SELECT n.*,COALESCE(u.username,'System') actor,
           p.number po_number, r.notification_id IS NOT NULL AS is_read
@@ -49,7 +64,7 @@ def notifications(request: Request):
 
 @app.post('/api/notifications/read')
 def read_notifications(request: Request):
-    clause, args = visible(request.state.user)
+    clause, args = notification_filter(request.state.user,request.state.preferences)
     with db() as c:
         c.execute(f'''INSERT OR IGNORE INTO notification_reads(user_id,notification_id)
           SELECT ?,n.id FROM activity_notifications n WHERE {clause}''', [request.state.user['id'], *args])

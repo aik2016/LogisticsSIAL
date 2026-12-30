@@ -285,7 +285,7 @@ class Task(BaseModel):
     details: str = ''
 
 
-RELEASE='20261229-sial.7'
+RELEASE='20261229-sial.8'
 
 @app.get('/release')
 def release():

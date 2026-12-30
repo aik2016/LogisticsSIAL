@@ -429,7 +429,8 @@ def evaluate(c, v, doc):
         if len(same) != 1 or not old:
             return dict(kind="review", issues=["conflict"], mismatch=["booking"])
         mismatch=[k for k in ("po","destination","invoice") if old.get(k)!=v[k]]
-        if mismatch:
+        correcting = mismatch == ["invoice"]
+        if mismatch and not correcting:
             return dict(kind="review", issues=["conflict"], mismatch=mismatch)
 
         def identity(record):
@@ -439,14 +440,25 @@ def evaluate(c, v, doc):
                 record["delivery"],
             )
 
-        if identity(old) == identity(v) and i["asn_date"] == v["delivery"]:
+        if correcting:
+            ref=v["invoice"].upper()
+            prefix="M" if v["po"].startswith("300") else "T"
+            if not re.fullmatch(r"(?:0\d{2,}|N\d{2,}|NP\d+|[MT]-INV-\d{4}-\d+|"+prefix+r"(?:\d{4,}|-INV-\d{4,}))",ref):
+                return dict(kind="review",issues=["invoice"])
+            if (c.execute("SELECT 1 FROM invoices WHERE id!=? AND (upper(reference_number)=? OR upper(number)=?)",(i["id"],ref,ref)).fetchone()
+                or c.execute("SELECT 1 FROM po_invoice_numbers WHERE number=? AND po_id!=?",(ref,po)).fetchone()):
+                return dict(kind="review",issues=["invoice"])
+            if (identity(old)[:2]!=identity(v)[:2] or actual!=sorted((x["po_line_id"],x["batch_id"],x["quantity"]) for x in allocations)
+                or (i["reference_number"] or "").upper()!=old["invoice"].upper() or source.get("invoice")!=v["invoice"]):
+                return dict(kind="review",issues=["conflict"],mismatch=["invoice","booking"])
+        if not correcting and identity(old) == identity(v) and i["asn_date"] == v["delivery"]:
             return dict(kind="duplicate", issues=["identical"])
         history = rows(
             c, "SELECT sequence,payload FROM appointment WHERE invoice=? ORDER BY sequence DESC", (i["id"],)
         )
         if (
             i["status"] != "booked"
-            or any(identity(json.loads(h["payload"])) == identity(v) for h in history)
+            or any(identity(json.loads(h["payload"])) == identity(v) and (not correcting or json.loads(h["payload"]).get("invoice")==v["invoice"]) for h in history)
             or c.execute("SELECT 1 FROM receipt_part WHERE parent=?", (i["id"],)).fetchone()
         ):
             return dict(kind="review", issues=["history"])
@@ -465,7 +477,8 @@ def evaluate(c, v, doc):
         if moved and actual != sorted((x["po_line_id"],x["batch_id"],x["quantity"]) for x in allocations):
             return dict(kind="review",issues=["conflict"])
         return dict(
-            kind="rescheduled" if moved else "revision",
+            kind="correction" if correcting else "rescheduled" if moved else "revision",
+            prior_reference=old["invoice"],
             issues=["dateOnly" if moved else "revision"],
             previous=i["asn_date"],
             version=history[0]["sequence"],
@@ -643,12 +656,17 @@ def inspect(key: int, v: dict, request: Request, confirm: str = ""):
         v["status"] = source.get("status", "")
         v["created"] = source.get("created", "")
         check(
-            confirm == result["kind"] and confirm in ("new", "partial", "rescheduled", "revision"), "conflict"
+            confirm == result["kind"] and confirm in ("new", "partial", "rescheduled", "revision", "correction"), "conflict"
         )
         po = result["po_id"]
-        if confirm in ("rescheduled", "revision"):
+        if confirm in ("rescheduled", "revision", "correction"):
             iid = result["invoice_id"]
             check(v.get("previous") == result["previous"], "conflict")
+            if confirm == "correction":
+                check(v.get("version")==result["version"],"conflict")
+                ref=v["invoice"].upper()
+                c.execute("UPDATE invoices SET reference_number=? WHERE id=?",(ref,iid))
+                c.execute("UPDATE tasks SET invoice_number=? WHERE shipment_invoice_id=? AND upper(invoice_number)=?",(ref,iid,result["prior_reference"].upper()))
             if confirm == "revision":
                 check(v.get("version") == result["version"], "conflict")
                 c.execute("DELETE FROM invoice_lines WHERE invoice_id=?", (iid,))
@@ -679,7 +697,7 @@ def inspect(key: int, v: dict, request: Request, confirm: str = ""):
         )
         c.execute(
             "INSERT INTO po_status_events(po_id,status,reason,user_id) VALUES(?,?,?,?)",
-            (po, "booked", confirm + " ASN " + v["asn"] + " " + v["delivery"], request.state.user["id"]),
+            (po, "booked", (result["prior_reference"]+" → "+v["invoice"]+" · " if confirm=="correction" else "") + confirm + " ASN " + v["asn"] + " " + v["delivery"], request.state.user["id"]),
         )
         c.execute(
             "UPDATE appointment SET sequence=(SELECT coalesce(max(sequence),0)+1 FROM appointment),invoice=?,payload=? WHERE id=?",

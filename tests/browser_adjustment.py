@@ -72,9 +72,10 @@ BB{n} 100 02-02-2025 01-02-2030 EA 100%"""
             page.set_default_timeout(9000)
             page.screenshot(path='/tmp/desk6.png')
             page.set_input_files('#fq input[type=file]',files)
-            page.wait_for_selector('[onclick="follow.resolve(1)"]:enabled')
+            page.wait_for_selector('#fq input[type=file]:enabled',state='attached')
             page.screenshot(path='/tmp/desk6b.png',full_page=True)
             for idx in [0,1]:
+                page.click('[onclick="follow.expand8('+str(idx)+')"] >> nth=0')
                 page.click('[onclick="follow.resolve('+str(idx)+')"]')
                 page.check('.check6 input')
                 page.click('#workspace-dialog .primary')
@@ -86,7 +87,7 @@ BB{n} 100 02-02-2025 01-02-2030 EA 100%"""
                 assert sum(x[0] for x in c.execute('select quantity from asn_stock_adjustment'))==170
                 assert sum(x[0] for x in c.execute('select quantity from invoice_lines'))==200
             page.set_input_files('#fq input[type=file]',moved)
-            page.wait_for_function("document.querySelectorAll('.asn-row.changed').length===2")
+            page.wait_for_function("document.querySelectorAll('.record8 .state5').length===2")
             page.once('dialog',lambda x:x.accept())
             page.click('[onclick="follow.approve(-2)"]')
             page.wait_for_selector('[onclick="follow.approve(-2)"]',state='detached')

@@ -46,12 +46,12 @@ class FollowTest(unittest.TestCase):
         self.assertEqual(r.status_code, 200, r.text)
         return r.json()
 
-    def preview(self, n=1, days=-2):
+    def preview(self, n=1, days=-2, ref=None):
         d = (business_today() + timedelta(days=days)).strftime("%d-%m-%Y")
         text = f"""ASN ID: 5060-123456-00000{n}
 Status: Approved
 PO Number: 4600999763
-Invoice Number: T-INV-2026-0000{n}
+Invoice Number: {ref or 'T-INV-2026-0000'+str(n)}
 Ship To: Madinah
 Warehouse: WH
 Delivery Date: {d}
@@ -162,6 +162,30 @@ RIM-801
                 self.assertEqual(recorded["history"][0]["status"],status)
                 self.assertEqual(recorded["lots"][0]["qty"],60)
                 self.assertEqual(self.client.post(path+"?confirm=partial", json=draft).status_code,409)
+
+    def test_reference_correction(self):
+        with db() as c:
+            for n in (3,4):
+                sku=f"RIM-80{n}"
+                c.execute("INSERT INTO items(code) VALUES(?)",(sku,))
+                bid=c.execute("INSERT INTO batches(item_code,batch_no,expiry_date,quantity) VALUES(?,?,'2031-04-24',100)",(sku,f"B{n}")).lastrowid
+                lid=c.execute("INSERT INTO po_lines(po_id,line_no,item_code,quantity,due_date) VALUES(?,?,?,?,?)",(self.po,str(n),sku,200,"2029-01-01")).lastrowid
+                c.executemany("INSERT INTO location VALUES(?,?,'WH')",[("batch",bid),("line",lid)])
+        iid=self.inspect(self.preview(3),"partial")["saved"]
+        def stock():
+            with db() as c:
+                return [tuple(row) for row in c.execute("select id,batch_id,quantity from invoice_lines where invoice_id=?",(iid,))]
+        before=stock()
+        draft=self.preview(3,ref="T-INV-2026-00780")
+        change=self.inspect(draft)
+        self.assertEqual(change["kind"],"correction")
+        request=dict(draft,previous=change["previous"],version=change["version"])
+        self.assertEqual(self.inspect(request,"correction")["saved"],iid)
+        self.assertEqual(stock(),before)
+        with db() as c:
+            self.assertEqual(c.execute("select reference_number from invoices where id=?",(iid,)).fetchone()[0],draft["invoice"])
+        self.assertEqual(self.inspect(self.preview(4),"partial")["saved"]>0,True)
+        self.assertEqual(self.inspect(self.preview(3,ref="T-INV-2026-00004"))["kind"],"review")
 
     def test_book(self):
         v = self.preview()

@@ -60,6 +60,21 @@ BB{n} 100 02-02-2025 01-02-2030 EA 100%"""
             assert page.evaluate('document.documentElement.scrollWidth')<=390
             page.evaluate('toggleLang()')
             page.set_viewport_size({'width':1440,'height':900})
+            page.set_input_files('#fq input[type=file]', files[:15])
+            page.wait_for_selector('#fq input[type=file]:enabled',state='attached',timeout=90000)
+            for w,h in [(1440,900),(1280,800),(390,820)]:
+                page.set_viewport_size({'width':w,'height':h})
+                if w>=1280:
+                    assert page.evaluate("Array.from(document.querySelectorAll('.record8')).filter(e=>e.getBoundingClientRect().bottom<=innerHeight).length")>=10
+                page.screenshot(path=f'/tmp/q{w}.png')
+            page.set_viewport_size({'width':1440,'height':900})
+            page.fill('#term8','639501')
+            assert page.locator('.record8').count()==1
+            page.fill('#term8','')
+            page.evaluate('toggleLang()')
+            page.wait_for_selector('.record8')
+            page.screenshot(path='/tmp/ar8.png')
+            page.evaluate('toggleLang()')
             page.get_by_text('Auto-book verified ASNs',exact=True).click()
             page.set_input_files('#fq input[type=file]', files)
             page.wait_for_selector('#fq input[type=file]:enabled',state='attached',timeout=90000)

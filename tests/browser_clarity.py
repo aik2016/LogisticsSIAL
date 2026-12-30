@@ -100,6 +100,7 @@ with tempfile.TemporaryDirectory() as folder:
             assert len(PdfReader(dl.value.path()).pages)>=1
             run("go('imports')")
             run("follow.history()")
+            page.locator('.record8 .line8 button').first.click()
             snap('asn4')
             assert page.locator('button',has_text='Fix stock dates').count()==1
             run("follow.edit(0)")

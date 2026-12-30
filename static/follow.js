@@ -395,7 +395,7 @@
     );
   const move7=s=>s.result?.kind==='rescheduled'&&!s.saved&&!s.error&&!repeated(s);
   const ready = (s) => ['new', 'partial'].includes(s.result?.kind) && !s.saved && !s.error;
-  const changed = (s) => ['rescheduled', 'revision'].includes(s.result?.kind);
+  const changed = (s) => ['rescheduled', 'revision','correction'].includes(s.result?.kind);
   const action = (title, fn, style = '') =>
     '<button type="button" class="' +
     style +
@@ -422,7 +422,7 @@
     batch: 'تحقق من الدفعة|Check batch',
     conflict: 'تعارض يحتاج مراجعة|Conflicting shipment data',
   };
-  const reason = (k) => k==='anniversary'
+  const reason = (k) => k==='correction'?say('Reference change','تغيير المرجع'): k==='anniversary'
     ? say('Expiry must be '+policy().shelfYears+' years after manufacture minus one day',
           'الصلاحية تساوي تاريخ الإنتاج مضافًا إليه '+policy().shelfYears+' سنوات ناقص يوم')
     : labelsMore[k]?.split('|')[ar() ? 0 : 1] || t(k);
@@ -532,7 +532,7 @@
         );
       })
       .join('');
-    const detail = r.mismatch?say('Check against original booking · ','قارن بالحجز الأصلي · ')+r.mismatch.map(k=>({po:'PO',invoice:t('invoice'),destination:t('destination'),booking:say('Missing or multiple booking records','الحجز مفقود أو مكرر')})[k]).join(' / '):r.linked?say('Compare with existing ASN ','قارن بإشعار الشحن الحالي ')+b(r.linked):r.kind==='rescheduled'?b(r.previous)+' → '+b(s.delivery)+say(' · No extra stock needed',' · لا حاجة لمخزون إضافي'):!canApprove && (ok || change)
+    const detail = r.kind==='correction'?b(r.prior_reference)+' → '+b(s.invoice)+say(' · Reservation unchanged',' · الحجز دون تغيير'):r.mismatch?say('Check against original booking · ','قارن بالحجز الأصلي · ')+r.mismatch.map(k=>({po:'PO',invoice:t('invoice'),destination:t('destination'),booking:say('Missing or multiple booking records','الحجز مفقود أو مكرر')})[k]).join(' / '):r.linked?say('Compare with existing ASN ','قارن بإشعار الشحن الحالي ')+b(r.linked):r.kind==='rescheduled'?b(r.previous)+' → '+b(s.delivery)+say(' · No extra stock needed',' · لا حاجة لمخزون إضافي'):!canApprove && (ok || change)
       ? say('Ask a user with ASN approval access to book this file.', 'اطلب من مسؤول مخوّل اعتماد هذا الإشعار.')
       : ok && repeated(s)
         ? say(
@@ -553,9 +553,7 @@
       if (!editingHere) {
         if (!(ok || change)) actions.push(action(say('Recheck','إعادة الفحص'),'recheck('+i+')','secondary'));
         if (permitted('reject')) actions.push(action(say('Reject','رفض'),'reject('+i+')','danger'));
-        if (canApprove) actions.push(ok || change
-          ? action(say('Approve','اعتماد'),'approve('+i+')','primary')
-          : '<button type="button" aria-describedby="why-asn-'+i+'" disabled>'+say('Approve','اعتماد')+'</button>');
+        if(canApprove&&(ok||change))actions.push(action(say('Approve','اعتماد'),'approve('+i+')','primary'));
       }
     }
     return (
@@ -601,7 +599,8 @@
       (s.saved ? tag('saved') : s.error ? b(t(s.error)) : editingHere ? say('Check the edited ASN before approval.', 'افحص التعديلات قبل الاعتماد.') : detail) +
       (s.conflicts?.length && !s.verified ? ' · ' + b(s.conflicts.join(', ')) : '') +
       '</div>' +
-      (actions.length ? '<div class="asn-actions">'+actions.join('')+'</div>' : '') +
+      (actions.length ? '<div class="asn-actions">'+actions.filter(x=>!x.includes('follow.reject(')).join('')+
+        (actions.some(x=>x.includes('follow.reject('))?'<details><summary>'+say('More','المزيد')+'</summary>'+actions.filter(x=>x.includes('follow.reject(')).join('')+'</details>':'')+'</div>' : '') +
       '</footer>' +
       (canEdit && editingHere ? editor(s, i) : '') +
       '</article>'
@@ -614,23 +613,21 @@
   function category(s){
     if(s.error)return 4;
     if(s.duplicate||completedDoc(s)||s.result?.kind==='duplicate')return 3;
-    return move7(s)?5:ready(s)?1:2
+    return move7(s)?5:ready(s)&&!repeated(s)?1:2
   }
   function controls(){
-    const counts=[say('Uploaded','المرفوع'),say('Ready','جاهز'),say('Needs review','للمراجعة'),say('Duplicates','مكرر'),say('Failed','تعذر التنفيذ'),say('Rescheduled','أعيدت الجدولة')].map((title,i)=>[title,queue.filter(s=>!i||!s.saved&&category(s)===i).length]);
     return '<div class="dc-panel"><div class="dc-tools">'+
       (permitted('approve') ? action(say('Review first','مراجعة أولاً'),'mode(false)',!automatic()?'primary':'secondary')+
       action(say('Auto-book verified ASNs','حجز المعتمد تلقائيًا'),'mode(true)',automatic()?'primary':'secondary') : '')+
       '<form data-inbox><input type="search" name="q" aria-label="ASN / PO" placeholder="'+say('ASN, PO or file','الإشعار أو الأمر أو الملف')+'" value="'+esc(query)+'">'+
       '<button '+(busy?'disabled':'')+'>'+say('ASN history','سجل إشعارات الشحن')+'</button></form></div>'+
       (progress?'<strong role="status">'+esc(progress)+'</strong>':'')+
-      (queue.length?'<div class="dc-stats">'+counts.map(([title,n],i)=>'<button type="button" onclick="follow.bucket('+i+')"><strong>'+n+'</strong>'+title+'</button>').join('')+'</div>':'')+
       (cursor?action(say('Older records','سجلات أقدم'),'history(true)'):'')+
       (failedFiles.length?action(say('Retry failed uploads','إعادة رفع الملفات المتعثرة'),'retry()'):'')+'</div>';
   }
   async function historyPage(older=false){
     if(busy)return;
-    originals.clear();busy=true;editing=-1;exceptions=false;bucket=0;progress=t('wait');draw();
+    term8=date8='';opened8=null;originals.clear();busy=true;editing=-1;exceptions=false;bucket=0;progress=t('wait');draw();
     const session=user;
     try{
       const res=await api('follow/inbox?before='+(older?cursor:0)+'&q='+encodeURIComponent(query));
@@ -651,40 +648,47 @@
     query=e.target.elements.q.value.trim();historyPage();
   });
   const completedDoc = row => row.doc?.state==='completed' && !row.doc.gr?.attached_only;
-  function review() {
-    const valid = queue.filter((x) => ready(x) && !repeated(x)).length;
-    const pending = queue.filter((x) => !x.duplicate && !completedDoc(x) && !x.saved && !move7(x) && !ready(x) && x.result?.kind !== 'duplicate').length;
-    return (
-      '<div class="asn-banner"><div><small>SIAL &nbsp; / &nbsp; '+say('DOCUMENTS','المستندات')+'</small><h3>'+
-      say('Upload documents','رفع المستندات')+'</h3>'+
-      say('PDF, images, Excel or email (.eml)','اسحب ملفات PDF أو الصور أو Excel هنا. حدد النوع أو دع سيال تتعرّف على كل ملف.')+
-      '</div><label>'+say('Choose files','اختيار الملفات')+
-      '<input type="file" multiple accept="'+(chosen==='payment'?'.xlsx':'.pdf,.jpg,.jpeg,.png,.xlsx,.eml')+'"  onchange="follow.read(this)" '+(busy?'disabled':'')+'></label></div>'+
-      '<div class="dc-choice"><label>'+say('Document type','نوع المستند')+picker(chosen)+'</label><span>'+
-      (automatic()?say('Only verified, approved ASNs book automatically. Pending ASNs require your approval.','يُحجز فقط الإشعار المعتمد المطابق تلقائيًا. الإشعار المعلق يتطلب موافقتك.'):say('Review each file before booking.','راجع كل ملف قبل الحجز.'))+'</span></div>'+
-      (queue.length===1&&queue[0].type==='odoo'?'':can('invoice_edit')?controls():esc(progress))+
-      (queue.length===1&&queue[0].type==='odoo'?fileCard(queue[0],0):queue.length
-        ? '<div class="asn-tools">' +
-          action(t('all') + ' · ' + queue.filter(x=>!x.saved).length, 'only(false)', !exceptions ? 'selected' : '') +
-          action(t('review') + ' · ' + pending, 'only(true)', exceptions ? 'selected' : '') +
-          (queue.some(x=>x.asn&&x.lots?.length)&&permitted('export')?action(say('Preview upload schedule','معاينة جدول الرفع'),'preview7()','secondary'):'')+
-          (queue.some(move7)&&permitted('approve')?action(say('Approve all date changes','اعتماد تغييرات الموعد')+' · '+queue.filter(move7).length,'approve(-2)','primary'):'')+
-          (valid && permitted('approve')
-            ? action(say('Approve all ready', 'اعتماد كل الجاهز') + ' · ' + valid, 'approve(-1)', 'primary')
-            : '') +
-          '</div>' +
-          queue
-            .map((s, i) =>
-              s.saved || bucket&&category(s)!==bucket || exceptions && (s.duplicate || completedDoc(s) || s.saved || move7(s) || ready(s) || s.result?.kind === 'duplicate') ? '' : fileCard(s, i),
-            )
-            .join('')
-        : '')
-    );
+  let opened8=null,term8='',date8='',room8=localStorage.getItem('density8')==='room';
+  const visible8=s=>!s.saved&&(!bucket||category(s)===bucket)&&(!date8||s.delivery===date8)&&(!term8||[s.asn,s.po,s.destination,s.invoice,s.name,s.doc?.filename,...(s.lots||[]).map(x=>x.sku+' '+x.batch)].join(' ').toLowerCase().includes(term8.toLowerCase()));
+  function review(){
+    const titles=[say('Total uploaded','المرفوع'),say('Ready','جاهز'),say('Needs review','للمراجعة'),say('Duplicates','مكرر'),say('Failed','فشل'),say('Rescheduled','تغيير الموعد')];
+    const heads=['ASN','PO',t('destination'),say('Delivery','التسليم'),say('Qty','الكمية'),say('Status','الحالة'),''];
+    const bulk=(fn,k,label)=>{
+      const n=queue.filter(s=>visible8(s)&&fn(s)).length;
+      return n&&permitted('approve')?action(label+' · '+n,'approve('+k+')','primary'):''
+    };
+    const rows=queue.map((s,i)=>{
+      if(!visible8(s))return '';
+      if(!s.asn&&(!s.id||s.doc||s.ref))return fileCard(s,i);
+      const k=category(s),open=opened8===s||editing===i;
+      const label=s.result?.kind==='correction'?reason('correction'):s.result?.kind==='revision'?say('Revised','معدّل'):titles[k];
+      const button=k===3?'':permitted('approve')&&(ready(s)||move7(s))&&!repeated(s)?action(say('Approve','اعتماد'),'approve('+i+')','quick8'):action(say('Review','مراجعة'),'expand8('+i+')','quick8');
+      return `<div class="record8"><div class="line8 state${k} ${k===3?'asn-row duplicate':''}">
+        <button type="button" aria-expanded="${open}" onclick="follow.expand8(${i})"><span>${open?'−':'+'}</span> <bdi>${esc(s.asn||s.name)}</bdi></button>
+        <bdi>${esc(s.po||'—')}</bdi><span>${esc(s.destination||'—')}</span>
+        <bdi>${esc(s.delivery||'—')}</bdi><bdi>${fmt((s.lots||[]).reduce((a,x)=>a+Number(x.qty||0),0))}</bdi>
+        <span><em>${label}</em></span><span>${button}</span></div>
+        ${open?'<div class="inside8 '+(s.lots?.length>1?'drawer8':'')+'">'+action(say('Close details','إغلاق التفاصيل'),'expand8('+i+')','secondary')+fileCard(s,i)+'</div>':''}</div>`
+    }).join('');
+    return `<section class="queue8 ${room8?'room8':''}">
+     <div class="entry8"><label class="asn-banner"><h3>＋ ${say('Upload files','رفع ملفات')}</h3><input type="file" multiple accept=".pdf,.jpg,.jpeg,.png,.xlsx,.eml" onchange="follow.read(this)" ${busy?'disabled':''}></label>
+     <div class="dc-choice">${picker(chosen)}<span></span></div> ${can('invoice_edit')?controls():''}</div>
+     <div class="metrics8">${titles.map((label,k)=>`<button class="state${k}" aria-pressed="${bucket===k}" onclick="follow.bucket(${k})">${label}<strong>${queue.filter(s=>!k||!s.saved&&category(s)===k).length}</strong></button>`).join('')}</div>
+     <div class="bar8"><input id="term8" type="search" aria-label="Search" placeholder="${say('Search ASN, PO, destination…','بحث في الشحنات…')}" value="${esc(term8)}" oninput="follow.filter8(this)">
+      <select aria-label="Status" onchange="follow.bucket(+this.value)">${titles.map((x,k)=>`<option value="${k}" ${k===bucket?'selected':''}>${k?x:t('all')}</option>`).join('')}</select>
+      <input id="date8" aria-label="Delivery date" title="${t('delivery')}" type="date" value="${date8}" onchange="follow.filter8(this)">
+      ${bulk(move7,-2,say('Approve dates','اعتماد المواعيد'))}${bulk(s=>ready(s)&&!repeated(s),-1,say('Approve ready','اعتماد الجاهز'))}
+      ${queue.some(s=>s.asn)&&permitted('export')?action(say('Schedule','الجدول'),'preview7()','secondary'):''}
+      ${action(room8?say('Compact','مضغوط'):say('Comfortable','مريح'),'density8()','secondary')}</div>
+     <div class="grid8"><div class="line8 head8">${heads.map(h=>'<span>'+h+'</span>').join('')}</div>
+     ${rows||'<p>'+say('No matching records','لا توجد سجلات مطابقة')+'</p>'}</div></section>`
   }
   const draw = () => {
     const el = document.querySelector('#fq');
     if(el){
+      const y=el.querySelector('.grid8')?.scrollTop||0;
       el.innerHTML=review();
+      el.querySelector('.grid8').scrollTop=y;
       desk6.decorate(el,chosen,queue,busy);
       const banner=el.querySelector('.asn-banner');
       banner.ondragover=e=>e.preventDefault();
@@ -840,10 +844,10 @@
   }
   async function approve(index) {
     if (busy || !permitted('approve')) return;
-    const list = index===-2?queue.filter(move7):index < 0 ? queue.filter((x) => ready(x) && !repeated(x)) : [queue[index]];
+    const list = index===-2?queue.filter(s=>visible8(s)&&move7(s)):index < 0 ? queue.filter((x) => visible8(x)&&ready(x) && !repeated(x)) : [queue[index]];
     if (
       !list.length ||
-      !confirm(list.every(x=>x.result?.kind==='rescheduled')?list.length+say(' date changes · no stock movement. Continue?',' تغيير موعد دون تغيير المخزون. متابعة؟'):list.some(changed)?say('Replace the existing reservation with the reviewed quantities?','استبدال الحجز بالكميات المراجعة؟'):say('Approve and reserve stock for ', 'اعتماد وحجز المخزون لعدد ') + list.length + ' ASN?')
+      !confirm(list[0].result.kind==='correction'?say('Correct invoice reference? ','تصحيح مرجع الفاتورة؟ ')+list[0].result.prior_reference+' → '+list[0].invoice+' · '+list[0].result.previous+' → '+list[0].delivery:list.every(x=>x.result?.kind==='rescheduled')?list.length+say(' date changes · no stock movement. Continue?',' تغيير موعد دون تغيير المخزون. متابعة؟'):list.some(changed)?say('Replace the existing reservation with the reviewed quantities?','استبدال الحجز بالكميات المراجعة؟'):say('Approve and reserve stock for ', 'اعتماد وحجز المخزون لعدد ') + list.length + ' ASN?')
     )
       return;
     busy = true;
@@ -880,7 +884,7 @@
     busy = true;
     editing = -1;
     exceptions = false;
-    queue = [];
+    queue = [];bucket=0;term8=date8="";opened8=null;
     draw();
     originals=new Map();
     const target=queue, waiting=files.slice(),kind=chosen;
@@ -900,7 +904,7 @@
           if(target!==queue)return;
           failedFiles.push(file);target.push({name:file.name,error:e.message});
         }
-        bucket=0;progress=say('Read ','تمت القراءة ')+(++done)+' / '+files.length;
+        bucket=0;progress=say('Read ','تمت القراءة ')+(++done)+' / '+files.length;if(done===files.length)progress='';
         draw();
       }
     };
@@ -1004,6 +1008,14 @@
       chosen='';
       go('imports');
     },
+    expand8(i){opened8=opened8===queue[i]?null:queue[i];editing=-1;draw()},
+    density8(){room8=!room8;localStorage.setItem('density8',room8?'room':'compact');draw()},
+    filter8(el){
+      const pos=el.selectionStart;
+      if(el.id==='term8')term8=el.value;else date8=el.value;
+      draw();
+      const next=document.getElementById(el.id);next.focus();if(pos!=null)next.setSelectionRange(pos,pos)
+    },
     bucket(i){bucket=i;exceptions=false;draw()},
     only(x) {
       bucket=0;
@@ -1011,7 +1023,7 @@
       draw();
     },
     edit(i) {
-      editing = editing === i ? -1 : i;
+      opened8=queue[i];editing = editing === i ? -1 : i;
       draw();
     },
     async exclude(i){
@@ -1100,7 +1112,7 @@
   };
   const prevLogout = logout;
   logout = function () {
-    queue = [];
+    queue = [];bucket=0;term8=date8="";opened8=null;
     originals.clear();chosen='';bookingMode=undefined;failedFiles=[];progress=query="";cursor=0;return prevLogout();
   };
 })();

@@ -126,7 +126,10 @@ function executive(r,groups,hidden,mode,locale){
  bars(del,t('Delivered items','الأصناف المسلمة'),del,'amount');
  const added=list('added'),asns=list('asns'),changes=list('amended'),stock=list('adjustments');
  bars(added.map(x=>({item:x.SKU,qty:x.Ordered})),t('POs added this week','الأوامر المضافة هذا الأسبوع'),added,'Amount');
- bars(asns.map(x=>({item:x.SKU,qty:x.Quantity})),t('ASN quantities','كميات الشحن'),[],null,number(new Set(asns.map(x=>x.ASN)).size)+' ASN');
+ const moves=new Set(asns.filter(x=>x.Event==='rescheduled').map(x=>x.ASN)).size;
+ if(moves)heading(t('Rescheduled shipments','الشحنات المؤجلة'),number(moves)+' ASN');
+ const booked=asns.filter(x=>x.BookedInPeriod);
+ bars(booked.map(x=>({item:x.SKU,qty:x.Quantity})),t('New bookings','الحجوزات الجديدة'),[],null,number(new Set(booked.map(x=>x.ASN)).size)+' ASN');
  if(changes.length){
   heading(t('Amended orders','الأوامر المعدّلة'),number(new Set(changes.map(x=>x.PO)).size));
   line(t('Net change in pieces','صافي التغيير بالقطع')+'  '+number(sum(changes,'New')-sum(changes,'Old')))

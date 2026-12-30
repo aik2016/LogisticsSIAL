@@ -53,3 +53,9 @@
 
 #app .cards6 button b svg{width:18px;height:18px;background:transparent;padding:0;color:var(--sub)}
 #app .main .dc-panel{margin-block:8px}
+
+.due7{border-inline-start:4px solid #de943a;background:#fff8ea;color:#543918;padding:16px;margin-block:12px}.due7 strong{margin-inline-end:auto}
+#fq .dc-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:10px}
+#fq .asn-row.changed{border-inline-start:4px solid #7289ec;background:white}
+#fq .asn-row details>summary{cursor:pointer;padding:10px 16px}
+.export6 details{width:100%;overflow:auto;max-height:360px}

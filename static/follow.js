@@ -207,6 +207,11 @@
     );
     if (view === 'control') {
       document.querySelector('.page-title h2').textContent = t('heading');
+      document.querySelector('.page-title')?.insertAdjacentHTML('afterend','<div id="due7"></div>');
+      load(document.querySelector('#due7'),d=>{
+        const due=subset(d,'overdue').filter(x=>['booked','dispatched'].includes(x.status));
+        return due.length?`<div class="card links6 due7"><strong>${say('What happened to these deliveries?','ما حالة هذه الشحنات؟')} · ${due.length}</strong><span>${b(due[0].asn)} · ${b(due[0].delivery)}</span><button class="primary" onclick="follow.go('shipments','overdue')">${say('Confirm delivery status','تحديث حالة التسليم')}</button></div>`:''
+      });
       load(document.querySelector('#today-board'), board);
     }
     if (view === 'open' && selectedPO && nav().some((x) => x[0] === 'shipments')) {
@@ -325,7 +330,9 @@
           )
           .join(' ← ') +
         (can('invoice_edit') && s.state !== 'received'
-          ? box(
+          ? (s.state==='overdue'&&permitted('approve')?`<div class="links6 due7"><strong>${say('Delivered? Record proof below.','تم التسليم؟ سجّل الإثبات أدناه.')}</strong>
+          <button onclick="follow.outcome(${s.id},'${s.delivery}',false)">${say('Delayed','تأجلت')}</button>
+          ${s.status==='booked'?`<button onclick="follow.outcome(${s.id},'${s.delivery}',true)">${say('Cancel booking','إلغاء الحجز')}</button>`:say('Dispatched · verify returns before cancellation','تم الإرسال · تحقق من المرتجعات قبل الإلغاء')}</div>`:'')+box(
               t('proof'),
               '<form data-post="follow/receive/' +
                 s.id +
@@ -386,6 +393,7 @@
       (other) =>
         other !== s && other.asn && other.asn === s.asn && !other.saved && other.result?.kind !== 'duplicate',
     );
+  const move7=s=>s.result?.kind==='rescheduled'&&!s.saved&&!s.error&&!repeated(s);
   const ready = (s) => ['new', 'partial'].includes(s.result?.kind) && !s.saved && !s.error;
   const changed = (s) => ['rescheduled', 'revision'].includes(s.result?.kind);
   const action = (title, fn, style = '') =>
@@ -524,7 +532,7 @@
         );
       })
       .join('');
-    const detail = !canApprove && (ok || change)
+    const detail = r.mismatch?say('Check against original booking · ','قارن بالحجز الأصلي · ')+r.mismatch.map(k=>({po:'PO',invoice:t('invoice'),destination:t('destination'),booking:say('Missing or multiple booking records','الحجز مفقود أو مكرر')})[k]).join(' / '):r.linked?say('Compare with existing ASN ','قارن بإشعار الشحن الحالي ')+b(r.linked):r.kind==='rescheduled'?b(r.previous)+' → '+b(s.delivery)+say(' · No extra stock needed',' · لا حاجة لمخزون إضافي'):!canApprove && (ok || change)
       ? say('Ask a user with ASN approval access to book this file.', 'اطلب من مسؤول مخوّل اعتماد هذا الإشعار.')
       : ok && repeated(s)
         ? say(
@@ -577,6 +585,7 @@
       b(s.invoice) +
       (s.status ? ' · NUPCO ' + b(s.status) : '') +
       '</div>' +
+      (!editingHere&&r.kind==='rescheduled'?'<details><summary>'+say('Reserved items','الأصناف المحجوزة')+' · '+fmt(s.lots.reduce((a,x)=>a+Number(x.qty),0))+'</summary>':'')+
       (s.lots.length>1&&!editingHere?'<details class="lots6"><summary>'+say('Item lines','بنود الأصناف')+' · '+s.lots.length+'　'+fmt(s.lots.reduce((n,x)=>n+Number(x.qty||0),0))+' '+say('pcs','قطعة')+'</summary>'+rows+'</details>':rows) +
       (change
         ? '<div class="asn-old">' +
@@ -587,6 +596,7 @@
           lotText(r.before) +
           '</div>'
         : '') +
+      (!editingHere&&r.kind==='rescheduled'?'</details>':'')+
       '<footer><div id="why-asn-'+i+'">' +
       (s.saved ? tag('saved') : s.error ? b(t(s.error)) : editingHere ? say('Check the edited ASN before approval.', 'افحص التعديلات قبل الاعتماد.') : detail) +
       (s.conflicts?.length && !s.verified ? ' · ' + b(s.conflicts.join(', ')) : '') +
@@ -604,10 +614,10 @@
   function category(s){
     if(s.error)return 4;
     if(s.duplicate||completedDoc(s)||s.result?.kind==='duplicate')return 3;
-    return ready(s)?1:2
+    return move7(s)?5:ready(s)?1:2
   }
   function controls(){
-    const counts=[say('Uploaded','المرفوع'),say('Ready','جاهز'),say('Needs review','للمراجعة'),say('Duplicates','مكرر'),say('Failed','تعذر التنفيذ')].map((title,i)=>[title,queue.filter(s=>!i||!s.saved&&category(s)===i).length]);
+    const counts=[say('Uploaded','المرفوع'),say('Ready','جاهز'),say('Needs review','للمراجعة'),say('Duplicates','مكرر'),say('Failed','تعذر التنفيذ'),say('Rescheduled','أعيدت الجدولة')].map((title,i)=>[title,queue.filter(s=>!i||!s.saved&&category(s)===i).length]);
     return '<div class="dc-panel"><div class="dc-tools">'+
       (permitted('approve') ? action(say('Review first','مراجعة أولاً'),'mode(false)',!automatic()?'primary':'secondary')+
       action(say('Auto-book verified ASNs','حجز المعتمد تلقائيًا'),'mode(true)',automatic()?'primary':'secondary') : '')+
@@ -643,7 +653,7 @@
   const completedDoc = row => row.doc?.state==='completed' && !row.doc.gr?.attached_only;
   function review() {
     const valid = queue.filter((x) => ready(x) && !repeated(x)).length;
-    const pending = queue.filter((x) => !x.duplicate && !completedDoc(x) && !x.saved && !ready(x) && x.result?.kind !== 'duplicate').length;
+    const pending = queue.filter((x) => !x.duplicate && !completedDoc(x) && !x.saved && !move7(x) && !ready(x) && x.result?.kind !== 'duplicate').length;
     return (
       '<div class="asn-banner"><div><small>SIAL &nbsp; / &nbsp; '+say('DOCUMENTS','المستندات')+'</small><h3>'+
       say('Upload documents','رفع المستندات')+'</h3>'+
@@ -657,13 +667,15 @@
         ? '<div class="asn-tools">' +
           action(t('all') + ' · ' + queue.filter(x=>!x.saved).length, 'only(false)', !exceptions ? 'selected' : '') +
           action(t('review') + ' · ' + pending, 'only(true)', exceptions ? 'selected' : '') +
+          (queue.some(x=>x.asn&&x.lots?.length)&&permitted('export')?action(say('Preview upload schedule','معاينة جدول الرفع'),'preview7()','secondary'):'')+
+          (queue.some(move7)&&permitted('approve')?action(say('Approve all date changes','اعتماد تغييرات الموعد')+' · '+queue.filter(move7).length,'approve(-2)','primary'):'')+
           (valid && permitted('approve')
             ? action(say('Approve all ready', 'اعتماد كل الجاهز') + ' · ' + valid, 'approve(-1)', 'primary')
             : '') +
           '</div>' +
           queue
             .map((s, i) =>
-              s.saved || bucket&&category(s)!==bucket || exceptions && (s.duplicate || completedDoc(s) || s.saved || ready(s) || s.result?.kind === 'duplicate') ? '' : fileCard(s, i),
+              s.saved || bucket&&category(s)!==bucket || exceptions && (s.duplicate || completedDoc(s) || s.saved || move7(s) || ready(s) || s.result?.kind === 'duplicate') ? '' : fileCard(s, i),
             )
             .join('')
         : '')
@@ -828,10 +840,10 @@
   }
   async function approve(index) {
     if (busy || !permitted('approve')) return;
-    const list = index < 0 ? queue.filter((x) => ready(x) && !repeated(x)) : [queue[index]];
+    const list = index===-2?queue.filter(move7):index < 0 ? queue.filter((x) => ready(x) && !repeated(x)) : [queue[index]];
     if (
       !list.length ||
-      !confirm(say('Approve and reserve stock for ', 'اعتماد وحجز المخزون لعدد ') + list.length + ' ASN?')
+      !confirm(list.every(x=>x.result?.kind==='rescheduled')?list.length+say(' date changes · no stock movement. Continue?',' تغيير موعد دون تغيير المخزون. متابعة؟'):list.some(changed)?say('Replace the existing reservation with the reviewed quantities?','استبدال الحجز بالكميات المراجعة؟'):say('Approve and reserve stock for ', 'اعتماد وحجز المخزون لعدد ') + list.length + ' ASN?')
     )
       return;
     busy = true;
@@ -954,6 +966,19 @@
     filter(x) {
       filter = x;
       render();
+    },
+    preview7(){
+      const d=workspaceDialog(say('Uploaded ASNs · unverified preview','الإشعارات المرفوعة · معاينة غير مؤكدة'),'<section></section>');
+      const unique=new Map();
+      for(const s of queue)if(s.asn&&s.lots?.length&&!s.duplicate&&s.result?.kind!=='duplicate')unique.set(s.asn,s);
+      desk6.exports(d.querySelector('section'),[...unique.values()].flatMap(s=>s.lots.map(x=>({ASN:s.asn,Event:s.result?.kind,PO:s.po,Delivery:s.delivery,Destination:s.destination,SKU:x.sku,Line:x.line,Quantity:x.qty,Batch:x.batch,Mfg:x.manufactured,Expiry:x.expiry}))),'Preview-'+data.today)
+    },
+    outcome(id,previous,cancel){
+      const d=workspaceDialog(cancel?say('Cancel this booking?','إلغاء الحجز؟'):say('Delay shipment','تأجيل الشحنة'),`<form>${cancel?say('This releases the reservation. The PO stays open.','سيُحرر الحجز ويبقى الأمر مفتوحاً'):`<label>${say('New delivery date','موعد التسليم الجديد')}<input required type="date" min="${data.today}" name="delivery"></label>`}<label>${say('Reason','السبب')}<input name="reason" required maxlength="300"></label><button class="primary">${say('Confirm','تأكيد')}</button></form>`);
+      d.querySelector('form').onsubmit=async e=>{
+        e.preventDefault();
+        try{await api('follow/outcome/'+id,'POST',{...Object.fromEntries(new FormData(e.target)),previous,decision:cancel?'cancel':'delay',confirmed:true});d.close();scheduleRows=null;await refresh()}catch(err){alert(err.message)}
+      }
     },
     read,
     history:historyPage,

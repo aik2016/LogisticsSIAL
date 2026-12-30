@@ -179,7 +179,8 @@ def accepted(c,start,end,actor=None,financial_access=True):
         if not financial_access:
             for line in lines:
                 for k in ('Price','Amount','Balance','Before','After'):line.pop(k,None)
-        groups[key]=[dict(line,By=entry['actor'],Accepted=entry['created']) for line in lines]
+        booked=bool(x.get('ASN') and (x.get('Event') in ('new','partial') or any(z.get('BookedInPeriod') for z in groups.get(key,[]))))
+        groups[key]=[dict(line,BookedInPeriod=booked,By=entry['actor'],Accepted=entry['created']) for line in lines]
     return [line for group in groups.values() for line in group]
 
 @app.get('/api/uploads/runs/activity')

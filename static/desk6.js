@@ -89,6 +89,7 @@ const desk6=(()=>{
    }catch(e){out.textContent=e.message}
   }
   d.onchange=e=>{
+   if(e.target.closest('.export6'))return;
    if(e.target===period){
     const n=period.selectedIndex;
     if(n===3)return;
@@ -98,9 +99,18 @@ const desk6=(()=>{
   };
   await load()
  }
- function exports(host,lines,name){
+ function exports(host,lines,name,options={new:true,moves:true,totals:true}){
+  const original=lines;
+  lines=lines.filter(x=>!x.ASN||(x.Event==='rescheduled'?options.moves!==false:options.new!==false));
   const box=document.createElement('section');box.className='export6';host.prepend(box);
-  box.innerHTML='<h3>'+t('Accepted documents','المستندات المعتمدة')+'</h3>';
+  box.innerHTML='<h3>'+t('Delivery schedule & new orders','جدول التسليم والأوامر الجديدة')+'</h3>';
+  const filters=document.createElement('div');filters.className='links6';box.append(filters);
+  for(const [key,label] of [['new',t('New & revised','جديد ومعدل')],['moves',t('Rescheduled','تغيير الموعد')],['totals',t('Item totals','إجماليات الأصناف')],['batch',t('Batch','التشغيلة')],['dates',t('Batch dates','تواريخ التشغيلة')],['price',t('Values','القيمة')]]){
+    if(!original.some(x=>x.ASN)&&!['totals','price'].includes(key)||key==='price'&&!original.some(x=>x.Event==='PO'&&'Price'in x))continue;
+    const l=document.createElement('label');l.innerHTML=`<input type="checkbox" ${options[key]?'checked':''}> ${label}`;filters.append(l);
+    l.firstChild.onchange=e=>{
+   if(e.target.closest('.export6'))return;box.remove();exports(host,original,name,{...options,[key]:e.target.checked})}
+  }
   const groups=[
    [t('Shipping notices','إشعارات الشحن'),lines.filter(x=>x.ASN),'ASN'],
    [t('New POs','الأوامر الجديدة'),lines.filter(x=>x.Event==='PO'),'PO'],
@@ -111,14 +121,14 @@ const desk6=(()=>{
    if(!rows.length)continue;
    const node=document.createElement('div');node.className='links6';
    const qty=key==='PO'?'Ordered':'Quantity';
-   const cols=key==='Revision'?['PO','Line','SKU','Change','Old','New','Delta',...(rows.some(x=>x.Before!=null&&x.New==null)?['Before','After']:[])]:['PO',...(['ASN','GR'].includes(key)?[key]:[]),'Line','SKU',...(rows.some(x=>x.Name&&x.Name!==x.SKU)?['Name']:[]),qty,key==='ASN'?'Delivery':key==='GR'?'Posting':'Due','Destination',...(key==='PO'&&rows.some(x=>'Price'in x)?['Price','Amount']:[])];
-   const ar={Before:'قبل',After:'بعد',PO:'الأمر',Line:'البند',SKU:'الصنف',Name:'الوصف',Quantity:'الكمية',Ordered:'الكمية',Delivery:'التسليم',Due:'الاستحقاق',Destination:'الوجهة',Price:'السعر',Amount:'القيمة',Change:'التعديل',Old:'قبل',New:'بعد',Delta:'الفرق',Posting:'التاريخ'};
-   const totals=new Map(),matrix=[cols.map(k=>lang==='ar'?ar[k]||k:k)];
+   const cols=key==='ASN'?['ASN','Delivery','Destination','Line','SKU','Quantity','PO',...(options.batch?['Batch']:[]),...(options.dates?['Mfg','Expiry']:[])]:key==='PO'?['PO','Line','SKU','Ordered','Due','Destination',...(options.price&&rows.some(x=>'Price'in x)?['Price','Amount']:[])]:key==='Revision'?['PO','Line','SKU','Change','Old','New','Delta',...(rows.some(x=>x.Before!=null&&x.New==null)?['Before','After']:[])]:['PO',...(['ASN','GR'].includes(key)?[key]:[]),'Line','SKU',...(rows.some(x=>x.Name&&x.Name!==x.SKU)?['Name']:[]),qty,key==='ASN'?'Delivery':key==='GR'?'Posting':'Due','Destination',...(key==='PO'&&rows.some(x=>'Price'in x)?['Price','Amount']:[])];
+   const ar={Batch:'التشغيلة',Mfg:'الإنتاج',Expiry:'الانتهاء',Before:'قبل',After:'بعد',PO:'الأمر',Line:'البند',SKU:'الصنف',Name:'الوصف',Quantity:'الكمية',Ordered:'الكمية',Delivery:'التسليم',Due:'الاستحقاق',Destination:'الوجهة',Price:'السعر',Amount:'القيمة',Change:'التعديل',Old:'قبل',New:'بعد',Delta:'الفرق',Posting:'التاريخ'};
+   const totals=new Map(),matrix=[cols.map(k=>lang==='ar'?ar[k]||k:({ASN:'ASN ID',Delivery:'Delivery date',Destination:'Delivery address',Line:'Item line',SKU:'Item',Quantity:'Qty',Ordered:'Qty',Due:'Due date',PO:'PO #'})[k]||k)];
    for(const x of rows){
     matrix.push(cols.map(k=>k==='Delta'&&x.New!=null?x.New-x.Old:k==='Line'?String(x.Line||'').padStart(5,'0'):['Before','After'].includes(k)&&x.New!=null?'':x[k]??'—'));
     if(x.SKU&&x[qty]!=null)totals.set(x.SKU,(totals.get(x.SKU)||0)+Number(x[qty]))
    }
-   if(totals.size){
+   if(totals.size&&options.totals!==false){
     const subtotal=(sku,n,all=false)=>cols.map(k=>{
      if(k==='Amount'){
       const part=rows.filter(x=>all||x.SKU===sku);
@@ -141,9 +151,12 @@ const desk6=(()=>{
     button('Excel',()=>workbook(filename,matrix));
     button('PDF',()=>pdfPages(pages(),filename))
    }
-   box.append(node)
+   box.append(node);
+   const preview=document.createElement('details');preview.open=['PO','ASN'].includes(key);
+   preview.innerHTML=`<summary>${esc(title)} · ${rows.length} ${t('lines','بنود')}</summary>`+table(matrix[0],matrix.slice(1).map(row=>'<tr>'+row.map(v=>'<td>'+esc(String(v))+'</td>').join('')+'</tr>'));
+   box.append(preview);
   }
-  if(box.children.length===1)box.append(t('No accepted uploads for this period.','لا توجد مرفوعات معتمدة في الفترة.'))
+  if(box.children.length===2)box.append(t('No accepted uploads for this period.','لا توجد مرفوعات معتمدة في الفترة.'))
  }
  function images(title,name,matrix,count,copy=false){
   const [headers,...rows]=matrix,rtl=lang==='ar',pages=[];

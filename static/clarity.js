@@ -216,7 +216,7 @@ function flagOrders(root){
   if(!late&&!issues.length)return;
   el.dataset.flagged='1';
   const panel=el.closest('article,tr,.po-row,.proof,.connected-journey,.asn-row,.pq-order')||el;
-  panel.classList.add(issues.length?'problem4':'late4');
+  if(!panel.matches(".asn-row"))panel.classList.add(issues.length?'problem4':'late4');
   const badge=document.createElement('span');badge.className='badge4';
   badge.textContent=[late?loc('Overdue','متأخر'):'',issues.length?loc('Issues','مشكلات')+' '+issues.length:''].filter(Boolean).join(' · ');
   if(issues.length){

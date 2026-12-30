@@ -426,8 +426,11 @@ def evaluate(c, v, doc):
         )
         i = same[0]
         old = json.loads(i["payload"] or "{}")
-        if len(same) != 1 or not old or any(old[k] != v[k] for k in ("po", "destination", "invoice")):
-            return dict(kind="review", issues=["conflict"])
+        if len(same) != 1 or not old:
+            return dict(kind="review", issues=["conflict"], mismatch=["booking"])
+        mismatch=[k for k in ("po","destination","invoice") if old.get(k)!=v[k]]
+        if mismatch:
+            return dict(kind="review", issues=["conflict"], mismatch=mismatch)
 
         def identity(record):
             return (
@@ -436,7 +439,7 @@ def evaluate(c, v, doc):
                 record["delivery"],
             )
 
-        if identity(old) == identity(v):
+        if identity(old) == identity(v) and i["asn_date"] == v["delivery"]:
             return dict(kind="duplicate", issues=["identical"])
         history = rows(
             c, "SELECT sequence,payload FROM appointment WHERE invoice=? ORDER BY sequence DESC", (i["id"],)
@@ -452,13 +455,15 @@ def evaluate(c, v, doc):
         for line, batch, q in actual:
             used[batch] -= q
             demand[line] -= q
-        if any(used[b["id"]] > b["free"] for b in batches if b["id"] in used):
+        if any(used[b["id"]] > max(0,b["free"]) for b in batches if b["id"] in used):
             errors.append("stock")
-        if any(demand[l["id"]] > l["need"] for l in lines if l["id"] in demand):
+        if any(demand[l["id"]] > max(0,l["need"]) for l in lines if l["id"] in demand):
             errors.append("balance")
         if errors:
             return dict(kind="review", issues=errors)
         moved = identity(old)[:2] == identity(v)[:2]
+        if moved and actual != sorted((x["po_line_id"],x["batch_id"],x["quantity"]) for x in allocations):
+            return dict(kind="review",issues=["conflict"])
         return dict(
             kind="rescheduled" if moved else "revision",
             issues=["dateOnly" if moved else "revision"],
@@ -470,10 +475,12 @@ def evaluate(c, v, doc):
             allocations=allocations,
         )
     for i in candidates:
+        if i["status"] in ("booked","dispatched") and i["asn_number"] and i["reference_number"] and i["reference_number"].upper()==v["invoice"].upper():
+            return dict(kind="review",issues=["linkedInvoice"],linked=i["asn_number"])
         if i["payload"]:
             old = json.loads(i["payload"])
             if signature(old) == signature(v):
-                return dict(kind="review", issues=["conflict"])
+                return dict(kind="review", issues=["conflict"], linked=i["asn_number"])
         elif i["reference_number"] == v["invoice"] or sorted(
             tuple(x)
             for x in c.execute(
@@ -485,10 +492,10 @@ def evaluate(c, v, doc):
         "SELECT 1 FROM invoices WHERE reference_number=? AND po_id!=?", (v["invoice"].upper(), po)
     ).fetchone():
         errors.append("invoice")
-    if any(used[b["id"]] > b["free"] for b in batches if b["id"] in used):
+    if any(used[b["id"]] > max(0,b["free"]) for b in batches if b["id"] in used):
         errors.append("stock")
     relevant = [l for l in lines if l["po_id"] == po]
-    if any(demand[l["id"]] > l["need"] for l in relevant):
+    if any(demand[l["id"]] > max(0,l["need"]) for l in relevant):
         errors.append("balance")
     if errors:
         return dict(kind="review", issues=errors)
@@ -916,7 +923,7 @@ def overview(request: Request):
                 c,
                 """SELECT i.id,i.po_id,p.number po,i.asn_number asn,i.asn_date delivery,i.reference_number invoice,
                 i.delivered_at received,i.status,n.note FROM invoices i JOIN pos p ON p.id=i.po_id
-                LEFT JOIN receipt_note n ON n.invoice=i.id WHERE i.status!='cancelled' AND i.asn_number<>'' ORDER BY i.asn_date""",
+                LEFT JOIN receipt_note n ON n.invoice=i.id WHERE i.status NOT IN ('cancelled','returned') AND i.asn_number<>'' ORDER BY i.asn_date""",
             ):
                 h = history[i["id"]]
                 i.update(history=h, parts=parts[i["id"]], lots=lots[i["id"]], changed=len(h) > 1)
@@ -936,3 +943,32 @@ def overview(request: Request):
                 i.update(partial=i["po_id"] in partial_pos, gr=gr[i["id"]])
                 result["shipments"].append(i)
     return result
+
+@app.post("/api/follow/outcome/{iid}")
+def shipment_outcome(iid:int,v:dict,request:Request):
+    today=business_today().isoformat()
+    with db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        require_action(c,request,"approve")
+        i=c.execute("SELECT * FROM invoices WHERE id=? AND status IN ('booked','dispatched') AND asn_number<>''",(iid,)).fetchone()
+        check(i and day(i["asn_date"]) and i["asn_date"]==v.get("previous")<today and v.get("confirmed") is True,"Refresh the shipment")
+        po=i["po_id"]
+        reason=str(v.get("reason") or "").strip()
+        check(reason and len(reason)<=300,"Provide a reason")
+        if v.get("decision")=="delay":
+            new=v.get("delivery")
+            check(new and day(new)==new and new>=today,"Choose today or later")
+            check(not c.execute("SELECT 1 FROM invoice_lines l JOIN batches b ON b.id=l.batch_id WHERE l.invoice_id=? AND b.expiry_date<?",(iid,new)).fetchone(),"Batch expires before delivery")
+            c.execute("UPDATE invoices SET asn_date=? WHERE id=?",(new,iid))
+            c.execute("UPDATE tasks SET planned_delivery_date=?,asn_date=? WHERE shipment_invoice_id=?",(new,new,iid))
+            c.execute("UPDATE pos SET asn_date=? WHERE id=? AND asn_number=?",(new,po,i["asn_number"]))
+            event="delayed"
+            reason+=" → "+new
+        else:
+            check(v.get("decision")=="cancel" and i["status"]=="booked","Return dispatched goods before cancelling")
+            transition_invoice(c,iid,Status(status="cancelled",confirmed=True))
+            active=c.execute("SELECT asn_number,asn_date FROM invoices WHERE po_id=? AND status IN ('booked','dispatched') ORDER BY asn_date LIMIT 1",(po,)).fetchone()
+            c.execute("UPDATE pos SET asn_number=?,asn_date=?,status=CASE WHEN status='booked' AND ?=0 THEN 'open' ELSE status END WHERE id=? AND asn_number=?",(*(tuple(active) if active else ('','')),int(bool(active)),po,i["asn_number"]))
+            event="shipment_cancelled"
+        c.execute("INSERT INTO po_status_events(po_id,status,reason,user_id) VALUES(?,?,?,?)",(po,event,i["asn_number"]+" · "+i["asn_date"]+" · "+reason,request.state.user["id"]))
+        return {"ok":True}

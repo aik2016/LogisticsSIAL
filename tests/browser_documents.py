@@ -60,6 +60,7 @@ BB{n} 100 02-02-2025 01-02-2030 EA 100%"""
             assert page.evaluate('document.documentElement.scrollWidth')<=390
             page.evaluate('toggleLang()')
             page.set_viewport_size({'width':1440,'height':900})
+            page.get_by_text('Review first',exact=True).click()
             page.set_input_files('#fq input[type=file]', files[:15])
             page.wait_for_selector('#fq input[type=file]:enabled',state='attached',timeout=90000)
             for w,h in [(1440,900),(1280,800),(390,820)]:
@@ -75,7 +76,7 @@ BB{n} 100 02-02-2025 01-02-2030 EA 100%"""
             page.wait_for_selector('.record8')
             page.screenshot(path='/tmp/ar8.png')
             page.evaluate('toggleLang()')
-            page.get_by_text('Auto-book verified ASNs',exact=True).click()
+            page.get_by_text('Auto-approve verified',exact=True).click()
             page.set_input_files('#fq input[type=file]', files)
             page.wait_for_selector('#fq input[type=file]:enabled',state='attached',timeout=90000)
             print(page.locator('#fq').inner_text()[:1400],flush=True)

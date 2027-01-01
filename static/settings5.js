@@ -65,7 +65,7 @@ async function systemPreferences(){
  const labels={
  weekly:t('Weekly report','التقرير الأسبوعي'),reportDay:t('Archive day','يوم الأرشفة'),reportLanguage:t('Export language','لغة التصدير'),sections:t('Default PDF sections','أقسام التقرير الافتراضية'),
  daily:t('Daily team updates','التحديثات اليومية للفريق'),workingDays:t('Workdays','أيام العمل'),deadline:t('Deadline in Riyadh','الموعد بتوقيت الرياض'),
- pendingAsn:t('Allow pending ASNs','السماح بإشعارات الشحن المعلّقة'),autoReserve:t('Start with automatic booking','تفعيل الحجز التلقائي افتراضياً'),
+ pendingAsn:t('Allow pending ASNs','السماح بإشعارات الشحن المعلّقة'),autoReserve:t('Auto-approve verified uploads','تفعيل الحجز التلقائي افتراضياً'),
  shelfYears:t('Shelf life in years','مدة الصلاحية بالسنوات'),ownerDateFix:t('Only the main admin can correct stock dates from an ASN','تصحيح تواريخ المخزون من الإشعار للمسؤول الرئيسي فقط'),
  shortageMode:t('Shortage view','عرض النقص'),minimumStock:t('Minimum free stock','الحد الأدنى للمخزون المتاح'),batchSuffix:t('Batch number ending','نهاية رقم الدفعة'),odooUsers:t('Odoo reviewers','مراجعو أودو'),
  hidden:t('Hidden shortcuts','الاختصارات المخفية'),cards:t('Dashboard cards','بطاقات لوحة التحكم'),theme:t('Theme','المظهر'),language:t('Language','اللغة'),fontSize:t('Text size','حجم الخط'),lateColor:t('Overdue PO','أمر متأخر'),problemColor:t('PO with a problem','أمر به مشكلة'),
@@ -97,7 +97,7 @@ async function systemPreferences(){
  }
  function asn(){
   return box(t('Booking rules','قواعد الحجز'),toggle('pendingAsn',t('Accept Approval Pending and Creation Pending for manual approval in Sial. Keep the original NUPCO status.','اسمح باعتماد إشعارات انتظار الموافقة أو الإنشاء داخل سيال واحتفظ بحالة نوبكو.'))+
-   toggle('autoReserve',t('Preselect automatic booking for verified, approved ASNs. Pending notices still require a decision.','حدد الحجز التلقائي مسبقاً للإشعارات المعتمدة والمطابقة. الإشعارات المعلقة تحتاج إلى قرار.')))+
+   toggle('autoReserve',t('Automatically process verified PDFs and approved ASNs. Exceptions stay in review.','اعتماد المستندات المطابقة وإشعارات الشحن المعتمدة تلقائياً.')))+
    box(t('Batch dates','تواريخ الدفعة'),grid(input('shelfYears','number','min="1" max="20"'))+toggle('ownerDateFix',t('A correction always needs explicit approval. Turning this off still requires inventory edit access.','يجب اعتماد التصحيح صراحةً. عند إيقاف هذا الخيار تبقى صلاحية تعديل المخزون مطلوبة.')),t('Expiry is the manufacturing date plus the shelf life, minus one day.','تاريخ الانتهاء هو تاريخ التصنيع مضافاً إليه مدة الصلاحية ناقص يوم واحد.'))
  }
  function inventory(){

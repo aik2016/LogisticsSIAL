@@ -108,6 +108,14 @@ BB{n} 100 02-02-2025 01-02-2030 EA 100%"""
             page.evaluate("async()=>{previewState={kind:'pdf',files:[new File(['x'],'po.pdf')],fingerprints:[]}; await approvePDFs()}")
             page.wait_for_selector('.receipt6')
             assert page.evaluate('view')=='imports'
+            page.evaluate("go('ledgerView')")
+            page.wait_for_selector('#ledger9 tbody td')
+            for width in (1440,1280,390):
+                page.set_viewport_size({'width':width,'height':850})
+                assert page.evaluate('document.documentElement.scrollWidth')<=width
+                assert page.locator('#ledger9 tbody').inner_text().count('5060-261212-6395')==2
+                assert '16.12.2028' in page.locator('#ledger9 tbody').inner_text()
+            page.set_viewport_size({'width':1440,'height':900})
             page.evaluate("go('inventory')")
             page.wait_for_selector('.plan6')
             with app.db() as c:

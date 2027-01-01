@@ -386,3 +386,11 @@ def delete_upload(review_id:int,request:Request):
         for doc in linked:c.execute('UPDATE po_documents SET deleted_at=CURRENT_TIMESTAMP WHERE id=?',(doc['id'],))
         record(c,request.state.user,'Upload removed',review['filename']+' · hidden from active records',review['po_id'])
     return {'ok':True,'linked_documents':len(linked)}
+
+@app.post('/api/uploads/convert-numbers')
+async def convert_numbers(request:Request,file:UploadFile=File(...)):
+    access(request)
+    from numbers_region import convert
+    from starlette.concurrency import run_in_threadpool
+    result=await run_in_threadpool(convert,await read_upload(file))
+    return Response(result,media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')

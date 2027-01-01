@@ -618,7 +618,7 @@
   function controls(){
     return '<div class="dc-panel"><div class="dc-tools">'+
       (permitted('approve') ? action(say('Review first','مراجعة أولاً'),'mode(false)',!automatic()?'primary':'secondary')+
-      action(say('Auto-book verified ASNs','حجز المعتمد تلقائيًا'),'mode(true)',automatic()?'primary':'secondary') : '')+
+      action(say('Auto-approve verified','اعتماد المطابق تلقائياً'),'mode(true)',automatic()?'primary':'secondary') : '')+
       '<form data-inbox><input type="search" name="q" aria-label="ASN / PO" placeholder="'+say('ASN, PO or file','الإشعار أو الأمر أو الملف')+'" value="'+esc(query)+'">'+
       '<button '+(busy?'disabled':'')+'>'+say('ASN history','سجل إشعارات الشحن')+'</button></form></div>'+
       (progress?'<strong role="status">'+esc(progress)+'</strong>':'')+
@@ -671,7 +671,7 @@
         ${open?'<div class="inside8 '+(s.lots?.length>1?'drawer8':'')+'">'+action(say('Close details','إغلاق التفاصيل'),'expand8('+i+')','secondary')+fileCard(s,i)+'</div>':''}</div>`
     }).join('');
     return `<section class="queue8 ${room8?'room8':''}">
-     <div class="entry8"><label class="asn-banner"><h3>＋ ${say('Upload files','رفع ملفات')}</h3><input type="file" multiple accept=".pdf,.jpg,.jpeg,.png,.xlsx,.eml" onchange="follow.read(this)" ${busy?'disabled':''}></label>
+     <div class="entry8"><label class="asn-banner"><h3>＋ ${say('Upload files','رفع ملفات')}</h3><input type="file" multiple accept=".pdf,.jpg,.jpeg,.png,.xlsx,.numbers,.eml" onchange="follow.read(this)" ${busy?'disabled':''}></label>
      <div class="dc-choice">${picker(chosen)}<span></span></div> ${can('invoice_edit')?controls():''}</div>
      <div class="metrics8">${titles.map((label,k)=>`<button class="state${k}" aria-pressed="${bucket===k}" onclick="follow.bucket(${k})">${label}<strong>${queue.filter(s=>!k||!s.saved&&category(s)===k).length}</strong></button>`).join('')}</div>
      <div class="bar8"><input id="term8" type="search" aria-label="Search" placeholder="${say('Search ASN, PO, destination…','بحث في الشحنات…')}" value="${esc(term8)}" oninput="follow.filter8(this)">
@@ -736,11 +736,11 @@
     if(!s.doc)return head?'<div class="queue-entry">'+head+card(s,i)+'</div>':card(s,i);
     const state=completedDoc(s)?say('Already processed','سبق التعامل معه'):
       !s.type?say('Choose the document type','حدد نوع المستند'):say('Review required','تحتاج مراجعة');
-    return '<article class="asn-row doc-entry-row">'+head+'<footer><span>'+state+'</span>'+
+    return '<article class="asn-row doc-entry-row">'+head+'<footer><span>'+esc(s.reviewReason||state)+'</span>'+
       (s.type?action(say('Open review','فتح المراجعة'),'openDoc('+i+')','primary'):'')+'</footer></article>';
   }
   function openDoc(i){
-    const row=queue[i],file=originals.get(row);
+    const row=queue[i],file=row.converted||originals.get(row);
     if(!file||!row.doc)return;
     const host=document.querySelector('#upload-review');
     if(row.type==='revision'&&user.is_admin){
@@ -761,6 +761,14 @@
     host.scrollIntoView({block:'start'});
   }
   async function classify(file,kind){
+    if(/\.numbers$/i.test(file.name)){
+      const form=new FormData();form.append('file',file);
+      const response=await fetch('/api/uploads/convert-numbers',{method:'POST',headers:{'X-Logistics-Request':'1'},body:form});
+      if(!response.ok)throw Error(say('Check the Due and Region workbook','راجع ملف المناطق'));
+      const converted=new File([await response.blob()],'Due and Region.xlsx');
+      const result=await classify(converted,'due_region');
+      return result.map(row=>({...row,converted}))
+    }
     const fd=new FormData();fd.append('file',file);
     if(user.is_admin&&(kind==='nup'||kind==='mail'||!kind&&/\.xlsx$/i.test(file.name))){
       const ref=await api('reference?force='+(['nup','mail'].includes(kind)),'POST',fd);
@@ -877,6 +885,32 @@
     busy = false;
     draw();
   }
+  async function verifiedDocument(row,target){
+    const d=row.doc,file=originals.get(row);
+    if(!d||d.workbook||d.state!=='review'||d.kind!==row.type||!d.text?.trim()||
+       !/\.pdf$/i.test(file?.name)||d.references?.length!==1||
+       target.filter(x=>x.doc?.id===d.id).length!==1)return;
+    const number=d.references[0];
+    if(d.kind==='PO'){
+      if(!can('pos_edit')||d.po_id||/amendment|revision|تعديل/i.test(d.text)||
+        target.some(x=>x!==row&&x.doc?.kind==='PO'&&x.doc.references?.includes(number)))return;
+      const fd=new FormData();fd.append('files',file);
+      const draft=await api('po-pdf/bulk-preview','POST',fd),po=draft.files[0];
+      if(!draft.ready||po.po_number!==number||!po.customer||!po.items.every(x=>
+        x.item_code&&x.address&&x.schedules?.length&&x.schedules.every(y=>y.due_date&&y.quantity>0)))return;
+      fd.set('fingerprints',JSON.stringify([po.fingerprint]));
+      await api('po-pdf/bulk-approve?new_only=true','POST',fd);
+    }else{
+      if(!d.po_id||d.candidates?.length!==1||d.candidates[0].number!==number||
+        !['GR','Full invoice','RCV','MRR','Delivery Note'].includes(d.kind))return;
+      if(d.kind==='GR'&&(!can('invoice_edit')||d.gr?.po!==number||!d.gr.items?.length||
+        !d.gr.items.every(x=>x.inventory_batch)))return;
+      if(d.kind==='Full invoice'&&(!can('invoice_edit')||d.comparison?.issues?.length!==0||d.comparison.po!==number))return;
+      const result=await api('uploads/'+d.id+'/submit','POST',{kind:d.kind,po_id:d.po_id,text:d.text,evidence_only:!!d.gr?.closed});
+      if(result.state!=='completed')return;
+    }
+    row.saved=true;d.state='completed';
+  }
   async function read(el, allowAuto=true) {
     if (busy) return;
     const files = [...el.files];
@@ -915,6 +949,10 @@
       if(allowAuto&&automatic()){
         for(const row of target){
           if(target!==queue)return;
+          if(row.doc){
+            try{await verifiedDocument(row,target)}catch(e){row.reviewReason=e.message}
+            continue;
+          }
           if(ready(row)&&row.result.automatic&&!repeated(row)){
             await checkRow(row,'auto');
             draw();
@@ -988,7 +1026,7 @@
     history:historyPage,
     activeIds:()=>queue.map(x=>x.doc?.id),
     currentFilter:()=>filter,restoreFilter:x=>filter=x,
-    choose(value){if(busy)return;chosen=value;draw();const f=document.querySelector('#fq input[type=file]');if(f)f.accept=value==='payment'?'.xlsx':'.pdf,.jpg,.jpeg,.png,.xlsx,.eml'},
+    choose(value){if(busy)return;chosen=value;draw();const f=document.querySelector('#fq input[type=file]');if(f)f.accept=value==='payment'?'.xlsx':'.pdf,.jpg,.jpeg,.png,.xlsx,.numbers,.eml'},
     changeType,openDoc,
     completeUpload(id){
       for(let i=queue.length-1;i>=0;i--){

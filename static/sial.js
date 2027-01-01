@@ -85,7 +85,7 @@ controlView=function(){
  title.querySelector('h2').textContent=tr('control');
  const pending=missingProof();
  const cards=[
-  [tr('open'),priorityCount('all'),'package',"showPriority('all',true)"],
+  [tr('open'),priorityCount('all'),'package',"go('ledgerView')"],
   [priorityLabels().urgent,priorityCount('urgent'),'clock',"showPriority('urgent',true)"],
   [loc('Missing receipts','مستندات الاستلام'),pending.length,'file-text',"openQueue('#proof-list')"]
  ];

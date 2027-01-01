@@ -1,7 +1,7 @@
 @import url('/static/cairo6.css');
 @import url('/static/inter6.css');
-:root{--family:Inter,"Avenir Next",Arial,Cairo,sans-serif}
-:root:lang(ar){--family:Cairo,"IBM Plex Sans Arabic",Tahoma,Inter,sans-serif}
+:root{--family:"Avenir Next",Avenir,Inter,Arial,Cairo,sans-serif}
+:root:lang(ar){--family:"Avenir Next",Cairo,"IBM Plex Sans Arabic",Tahoma,Inter,sans-serif}
 #app :is(button,input,select,.button,.side button,textarea,.asn-line,.asn-row,.dc-file,td,th),dialog :is(label,button){font-weight:500}
 #app .main :is(h1,h2,h3,h4,strong,.primary,.secondary,.danger,.button,.asn-row a,.asn-line>div,.asn-route span,.asn-chip),#app .top strong{font-weight:600}
 #app .side button{font-size:14px}

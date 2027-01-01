@@ -22,7 +22,7 @@ class Preferences(BaseModel):
     reportLanguage: Literal['auto','en','ar']='auto'
     sections: list[str]=SECTIONS
     pendingAsn: bool=True
-    autoReserve: bool=False
+    autoReserve: bool=True
     shelfYears: int=Field(default=5,ge=1,le=20)
     ownerDateFix: bool=True
     shortageMode: Literal['monthly','cumulative']='cumulative'

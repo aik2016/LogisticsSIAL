@@ -285,7 +285,7 @@ class Task(BaseModel):
     details: str = ''
 
 
-RELEASE='20261229-sial.8'
+RELEASE='20270101-sial.9'
 
 @app.get('/release')
 def release():
@@ -337,6 +337,23 @@ def dashboard_data():
         invoices = rows(c, '''SELECT i.*,p.number po_number,
           COALESCE((SELECT SUM(il.quantity) FROM invoice_lines il WHERE il.invoice_id=i.id),0) quantity
           FROM invoices i JOIN pos p ON p.id=i.po_id ORDER BY i.id DESC''')
+        # Link each invoice only to the actual item lines it covers.
+        allocations={}
+        for x in rows(c,"SELECT invoice_id,po_line_id,SUM(quantity) qty FROM invoice_lines GROUP BY invoice_id,po_line_id"):
+            allocations.setdefault(x['invoice_id'],{})[x['po_line_id']]=x['qty']
+        links={}
+        shipments={}
+        for inv in invoices:
+            inv['line_qty']=allocations.get(inv['id'],{})
+            if inv['status'] in ('booked','dispatched') and inv['asn_number']:
+                links.setdefault(inv['po_id'],[]).append(inv)
+                for line_id in inv['line_qty']:
+                    shipments.setdefault(line_id,[]).append({key:inv[key] for key in ('asn_number','asn_date','status')})
+        for order in pos:
+            linked=links.get(order['id'],[])
+            if linked:
+                order['active_asns']=[dict(number=i['asn_number'],date=i['asn_date']) for i in linked]
+                order.update(asn_number=linked[0]['asn_number'],asn_date=linked[0]['asn_date'])
         raw_region_rows=rows(c,'''SELECT r.* FROM regional_po_rows r WHERE r.source_name=
           (SELECT source_name FROM regional_po_rows ORDER BY id DESC LIMIT 1) ORDER BY po_number,row_number''')
         region_rows=[]
@@ -414,7 +431,7 @@ def dashboard_data():
                 'shipment_history':rows(c,"""SELECT e.po_id,e.status,e.reason,e.created_at,COALESCE(u.username,'') actor
                     FROM po_status_events e LEFT JOIN users u ON u.id=e.user_id
                     WHERE e.status IN ('booked','with_warehouse','returned_to_accountant','dispatched','due_rescheduled') ORDER BY e.id DESC"""),
-                 'lines':[dict(line,outstanding_qty=remaining.get(line['id']),received_qty=net_delivered[line['id']]) for line in rows(c,"""SELECT l.*,p.number po_number,i.pcs_per_box,i.boxes_per_pallet,COALESCE(r.qty,0) reserved_qty
+                 'lines':[dict(line,shipments=shipments.get(line['id'],[]),outstanding_qty=remaining.get(line['id']),received_qty=net_delivered[line['id']]) for line in rows(c,"""SELECT l.*,p.number po_number,i.pcs_per_box,i.boxes_per_pallet,COALESCE(r.qty,0) reserved_qty
                     FROM po_lines l JOIN pos p ON p.id=l.po_id JOIN items i ON i.code=l.item_code
                     LEFT JOIN (SELECT il.po_line_id,SUM(il.quantity) qty FROM invoice_lines il
                     JOIN invoices v ON v.id=il.invoice_id WHERE v.status IN ('booked','dispatched')

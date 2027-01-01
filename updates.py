@@ -396,7 +396,7 @@ async def bulk_preview(files: list[UploadFile] = File(...)):
 
 
 @app.post('/api/po-pdf/bulk-approve')
-async def bulk_approve(request: Request, files: list[UploadFile] = File(...), fingerprints: str = Form(...)):
+async def bulk_approve(request: Request, files: list[UploadFile] = File(...), fingerprints: str = Form(...), new_only:bool=False):
     try: approved = json.loads(fingerprints)
     except (ValueError, TypeError): fail('Invalid approval fingerprints')
     if len(files) != len(approved) or not files or len(files) > 100: fail('File count changed since preview')
@@ -418,6 +418,7 @@ async def bulk_approve(request: Request, files: list[UploadFile] = File(...), fi
                 kind = 'marketplace' if number.startswith('300') else 'tender'
                 profile=files_for_po[0][2]
                 existing = c.execute('SELECT id FROM pos WHERE number=?', (number,)).fetchone()
+                if existing and new_only: fail('PO already exists. Review changes manually.',409)
                 if existing: po_id = existing['id']
                 else: po_id = c.execute('INSERT INTO pos(number,kind,customer,customer_po,value,added_from_pdf,po_created_at,region) VALUES(?,?,?,?,?,1,?,?)',
                                         (number,kind,profile['customer'],profile['customer_po'] if kind=='marketplace' else '',profile['value'] or 0,profile.get('created_at') or '',region_from_address(profile['items'][0].get('address','')))).lastrowid
@@ -914,8 +915,15 @@ async def seed_preview(kind:str,file:UploadFile=File(...)):
     content=await file.read();records,errors=decode_seed(content,kind)
     with db() as c:
         known={r['number'] for r in rows(c,'SELECT number FROM pos')}
+        current={r['number'] for r in rows(c,'SELECT number FROM pos WHERE archived=0')}
     po_set={r['po'] for r in records}
-    return {'kind':kind,'rows':len(records),'distinct_pos':len(po_set),'matched_pos':len(po_set&known),
+    comparison={}
+    if kind=='due_region' and not errors:
+        from intake import archive_members
+        active,uploaded,mentioned,conflicts=archive_members(content,records)
+        comparison={'overlap':sorted(conflicts),'unlisted':sorted(current-mentioned),
+                    'unmatched':sorted(active-known),'invoiced':len(uploaded)}
+    return {'comparison':comparison,'kind':kind,'rows':len(records),'distinct_pos':len(po_set),'matched_pos':len(po_set&known),
             'new_pos':len(po_set-known),'errors':errors[:30],'error_count':len(errors),
             'sample':records[:5],'fingerprint':hashlib.sha256(content).hexdigest(),
             'ready':bool(records) and not errors}

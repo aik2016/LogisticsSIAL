@@ -1,0 +1,53 @@
+:root,:root:lang(ar){--family:"Avenir Next","Avenir Next LT Pro",Avenir,Inter,Cairo,sans-serif}
+#app :is(h1,h2,h3,h4,p,th,td,button,input,select,textarea,.nav-label,.brand,.card,.main,.top,.side),dialog,dialog *{font-family:var(--family)!important}
+@media screen{
+:root:not([data-theme=dark]){--ink:#162e34;--brand:#006454;--surface:#fff;--line:#dae5e5}
+:root:not([data-theme=dark]) body{background:#f3f6f6;color:#173037}
+#app .main{max-width:1760px;padding:18px 2vw 38px}
+#app .top{min-height:54px;box-shadow:none}
+#app .side{padding:12px 9px}
+#app .side button{min-height:36px;height:38px;border-radius:7px;padding-inline:12px;font-size:13px;letter-spacing:0;font-weight:500}
+#app .side button.active{background:#07594d;color:white}
+#app .side button.active svg{color:#c6f6dd}
+#app .page-title{margin:0 0 14px}
+#app .page-title h2{font-size:25px;letter-spacing:-.025em;font-weight:600}
+#app h3{font-size:16px;font-weight:600}
+#app :is(.card,.fbox,.s-panel){box-shadow:none;border-radius:10px;border-color:#dae4e4}
+#app .main .card{padding:14px;margin-block:10px}
+#app button:not(.focus-cards button){box-shadow:none}
+#app :is(.form,.queue-head,.review-grid,.op-actions,.page-title,.workspace-tabs) button{height:auto;min-height:34px;align-self:center;padding:7px 13px;font-size:13px;border-radius:7px}
+#app .welcome{min-height:142px;border-radius:12px;padding:20px 26px}
+#app .welcome h2{font-size:30px}
+#app .welcome button{min-height:36px;height:auto;font-size:14px;padding:8px 14px}
+#app .focus-cards{gap:10px;margin-block:12px}
+#app .focus-cards button{min-height:105px;padding:16px 18px;border-radius:10px;box-shadow:none}
+#app .focus-cards button strong{font-size:34px}
+#app .focus-cards button span{font-size:14px}
+#app .focus-cards button svg{width:30px;height:30px}
+#app .review-grid{align-items:start;gap:18px}
+#app .poTools9{display:flex;align-items:center;padding:14px;border:1px solid #d5e4e2;border-radius:10px}
+#app .poTools9 button{height:38px;min-height:38px;width:auto;flex:none}
+#ledger9{border:1px solid #d6e3e2;border-radius:12px;background:var(--surface);overflow:hidden}
+#ledger9 nav,#ledger9 .filters9{display:flex;gap:5px;align-items:center;overflow-x:auto;padding:10px 12px;border-bottom:1px solid #e0e9e8}
+#ledger9 nav button,#ledger9 .filters9 :is(button,input){height:32px;min-height:32px;font-size:13px;padding:4px 12px;border-radius:7px;white-space:nowrap;width:auto}
+#ledger9 nav button{background:none;color:inherit;border:0}
+#ledger9 nav button[aria-pressed=true]{background:#006451;color:white}
+#ledger9 .filters9{flex-wrap:wrap;font-size:12px;border:0}
+#ledger9 input[type=search]{flex:1;min-width:170px;max-width:420px;margin-inline-end:auto}
+#ledger9 label{display:flex;align-items:center;gap:6px}
+#ledger9 .totals9{padding:0 15px 10px;font-size:13px;font-weight:600;white-space:pre-wrap}
+#ledger9 .sheet9{max-height:calc(100dvh - 277px);min-height:180px;overflow:auto}
+#ledger9 table{width:100%;border-collapse:separate;border-spacing:0;min-width:1060px;line-height:1.25;font-size:12px;font-variant-numeric:tabular-nums}
+#ledger9 :is(td,th){text-align:start;padding:6px 7px;border:0;border-bottom:1px solid #e0e9e8;font-size:12px;white-space:nowrap;background:var(--surface)}
+#ledger9 td:nth-child(10){white-space:normal;min-width:150px;max-width:280px}
+#ledger9 th{position:sticky;top:0;z-index:2;background:#e2eeec;color:#254c45}
+#ledger9 :is(td,th):is(:nth-child(7),:nth-child(8)){text-align:end;font-weight:600}
+#ledger9 td button{color:#00715f;background:none;border:0;font-size:12px;font-weight:600;min-height:0;padding:0;height:auto}
+#ledger9 tr:hover td:not([class*=e]){background:#e4f5ee;color:#183a31}
+#ledger9 td.late{background:#fbe4e3;color:#922c2a}
+#ledger9 td.soon{background:#fde8cd;color:#783d00}
+#ledger9 td.near{background:#fcf3cf;color:#654d0c}
+#ledger9 td.later{background:#e9f7ee;color:#116341}
+#ledger9 .sheet9 p{padding:18px}
+@media(max-width:760px){#app .main{padding:12px}#ledger9 .sheet9{max-height:60vh}#ledger9 .filters9 input[type=search]{min-width:100%}}
+}

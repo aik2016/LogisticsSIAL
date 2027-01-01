@@ -47,11 +47,11 @@ async function systemPreferences(){
  try{r=await api('admin/settings')}catch(e){return toast(e.message)}
  if(session!==user)return;
  const copy=x=>JSON.parse(JSON.stringify(x));
- let p=copy(r.values),tab='reports',saving=false;
+ let p=copy(r.values),tab='asn',saving=false;
  const d=document.createElement('dialog');
  d.id='settings5';d.setAttribute('aria-labelledby','systemTitle5');
  const categories=[
-  ['reports','file-text',t('Reports & team','التقارير والفريق')],
+  ['team','users',t('Team check-in','تحديثات الفريق')],
   ['asn','truck',t('ASN review','مراجعة إشعارات الشحن')],
   ['inventory','package',tr('inventory')],
   ['layout','layout-dashboard',t('Appearance','المظهر')],
@@ -87,14 +87,6 @@ async function systemPreferences(){
  const check=(key,v,label,checked)=>`<label class="pick5"><input type="checkbox" data-list="${key}" data-value="${esc(v)}" ${checked?'checked':''}><bdi>${esc(label)}</bdi></label>`;
  const picks=(key,list,text=list)=>grid(list.map((v,i)=>check(key,v,text[i],key==='hidden'?!p[key].includes(v):p[key].includes(v))).join(''));
  const move=(i,dir)=>`<button type="button" data-index="${i}" data-move="${dir}" aria-label="${dir<0?t('Move up','تحريك لأعلى'):t('Move down','تحريك لأسفل')}" ${i+dir<0||i+dir>=p.cards.length?'disabled':''}>${icon(dir<0?'arrow-up':'arrow-down')}</button>`;
- function reports(){
-  return box(t('Management summary','ملخص الإدارة'),toggle('weekly',t('Turn off to pause new reports and hide weekly downloads. Archives are kept.','أوقف التقارير الجديدة وأخفِ تنزيل التقرير الأسبوعي مع الاحتفاظ بالأرشيف.'))+
-   (p.weekly?grid(select5('reportDay',[[4,dayNames[3]],[6,dayNames[5]]])+select5('reportLanguage',[['auto',t('Follow app language','حسب لغة التطبيق')],...langs])):
-   ''))+
-   (p.weekly?box(labels.sections,picks('sections',r.defaults.sections,sectionNames),t('You can still customize each PDF before downloading.','يمكن تعديل أقسام كل تقرير قبل تنزيله.')):'')+
-   box(t('Team check-in','تحديثات الفريق'),toggle('daily',t('Ask each member what they completed and what comes next.','اسأل كل عضو عما أنجزه وعن خطواته القادمة.'))+
-   (p.daily?grid(input('deadline','time'))+'<h4>'+labels.workingDays+'</h4>'+picks('workingDays',[6,7,1,2,3,4,5],[6,7,1,2,3,4,5].map(n=>dayNames[n-1])):''))
- }
  function asn(){
   return box(t('Booking rules','قواعد الحجز'),toggle('pendingAsn',t('Accept Approval Pending and Creation Pending for manual approval in Sial. Keep the original NUPCO status.','اسمح باعتماد إشعارات انتظار الموافقة أو الإنشاء داخل سيال واحتفظ بحالة نوبكو.'))+
    toggle('autoReserve',t('Automatically process verified PDFs and approved ASNs. Exceptions stay in review.','اعتماد المستندات المطابقة وإشعارات الشحن المعتمدة تلقائياً.')))+
@@ -130,7 +122,10 @@ async function systemPreferences(){
   }
   return r.history.map(h=>box(h.actor+' · '+new Date(h.stamp.replace(' ','T')+'Z').toLocaleString(lang==='ar'?'ar-SA-u-ca-gregory':'en-GB',{timeZone:'Asia/Riyadh'}),Object.entries(h.changed).map(([k,pair])=>`<div class="delta5"><strong>${esc(labels[k]||k)}</strong><del>${esc(describe(pair[0]))}</del><bdi>${esc(describe(pair[1]))}</bdi></div>`).join(''))).join('')||box(t('No changes yet','لم تُجرَ تغييرات بعد'),'',t('Saved settings will appear here.','ستظهر الإعدادات المحفوظة هنا.'))
  }
- const views={reports,asn,inventory,layout,alerts,access,history};
+ function team(){return    box(t('Team check-in','تحديثات الفريق'),toggle('daily',t('Ask each member what they completed and what comes next.','اسأل كل عضو عما أنجزه وعن خطواته القادمة.'))+
+   (p.daily?grid(input('deadline','time'))+'<h4>'+labels.workingDays+'</h4>'+picks('workingDays',[6,7,1,2,3,4,5],[6,7,1,2,3,4,5].map(n=>dayNames[n-1])):''))
+ }
+ const views={team,asn,inventory,layout,alerts,access,history};
  d.innerHTML=`<header><span>${icon('settings')}</span><h2 id="systemTitle5">${t('System settings','إعدادات النظام')}</h2><button data-exit aria-label="${tr('cancel')}">${icon('x')}</button></header>
  <div class="body5"><nav></nav><form id="form5"></form></div>
  <footer><button data-reset>${t('Restore defaults','استعادة الإعدادات الافتراضية')}</button><span role="status"></span><button data-save class="primary">${t('Save changes','حفظ التغييرات')}</button></footer>`;

@@ -14,13 +14,13 @@ function stockNeeds(){
  // Apply earlier commitments before filtering the requested reporting window.
  for(const l of [...data.lines].filter(l=>open.has(l.po_id)).sort((a,b)=>(a.due_date||'9999').localeCompare(b.due_date||'9999'))){
   const item=l.item_code,need=Math.max(0,l.outstanding_qty-(l.reserved_qty||0));
-  if(!need)continue;
+  if(!l.outstanding_qty)continue;
   let gap=need;
   for(const batch of pools.get(item)||[]){
    if(batch.expiry<data.today||batch.expiry<l.due_date)continue;
    const take=Math.min(batch.free,gap);gap-=take;batch.free-=take;if(!gap)break
   }
-  result.push({item,need,gap,month:l.due_date?.slice(0,7)||'—',po:l.po_id})
+  result.push({item,need:l.outstanding_qty,reserved:l.outstanding_qty-need,gap,month:l.due_date?.slice(0,7)||'—',po:l.po_id})
  }
  return result
 }
@@ -45,7 +45,7 @@ function shortageGrid(period='',mode=policy().shortageMode,needs=stockNeeds()){
   if(x.month.startsWith(period))item.months[x.month]=(item.months[x.month]||0)+x.gap;
   else item.prior+=x.gap
  }
- const values=[...items].filter(([,x])=>x.gap).sort((a,b)=>b[1].gap-a[1].gap||a[0].localeCompare(b[0])).map(([sku,x])=>{
+ const values=[...items].sort((a,b)=>b[1].gap-a[1].gap||a[0].localeCompare(b[0])).map(([sku,x])=>{
   let running=x.prior;
   const cells=months.map(m=>{
    const add=x.months[m]||0;
@@ -55,7 +55,7 @@ function shortageGrid(period='',mode=policy().shortageMode,needs=stockNeeds()){
   // The closing shortage is the sum of uncovered order lines, never a sum of running balances.
   return [sku,x.need,x.need-x.gap,...(opening?[x.prior]:[]),...cells,x.gap]
  });
- const heads=[tr('item'),loc('Needed','المطلوب'),loc('Covered','المغطى'),...(opening?[loc('Prior gap','النقص السابق')]:[]),
+ const heads=[tr('item'),loc('Outstanding','المتبقي'),loc('Covered','المغطى'),...(opening?[loc('Prior gap','النقص السابق')]:[]),
   ...months.map(m=>m==='—'?loc('Undated','بلا تاريخ'):m),
   cumulative?loc('Closing gap','النقص النهائي'):loc('Total shortage','إجمالي النقص')];
  return [heads,...values,[loc('Total','الإجمالي'),...heads.slice(1).map((_,i)=>values.reduce((n,r)=>n+r[i+1],0))]]
@@ -118,7 +118,22 @@ function drawShortages(main){
   host.querySelectorAll('[data-mode]').forEach(b=>b.setAttribute('aria-pressed',String(mode===b.dataset.mode)));
   const grid=shortageGrid(periodKey,mode,needs);
   const periodText=(cumulative&&periodKey?loc('Through ','حتى '):'')+period.selectedOptions[0].textContent;
-  const title=[loc('Shortages (pcs)','النقص (قطعة)'),labels[mode],periodText].join(' · ');
+  const selected=needs.filter(x=>inStockWindow(x.month,periodKey,cumulative));
+  const reserved=selected.reduce((n,x)=>n+x.reserved,0);
+  const [_,left,covered]=grid.at(-1);
+  const pending=new Set(data.pos.filter(p=>p.is_pending).map(p=>p.id));
+  const demand=data.lines.filter(l=>pending.has(l.po_id)&&l.outstanding_qty);
+  const issues=[];
+  const byOrder=new Map();
+  for(const x of needs)byOrder.set(x.po,(byOrder.get(x.po)||0)+x.need);
+  const mismatch=data.pos.filter(p=>p.is_pending&&(byOrder.get(p.id)||0)!==p.remaining_qty);
+  if(mismatch.length)issues.push(loc('Check workbook balances','راجع أرصدة السجل')+' · '+mismatch.map(p=>p.number).join(', '));
+  const linesWithIssues=demand.filter(l=>l.reservation_issue||!l.due_date||l.reserved_qty>l.outstanding_qty);
+  const stockIssues=(data.batches||[]).filter(b=>b.free_quantity<0||b.quantity>0&&(!b.expiry_date||b.date_review));
+  if(linesWithIssues.length)issues.push(loc('Check dates or excess reservations','تحقق من التواريخ والحجوزات')+' · '+linesWithIssues.map(l=>l.po_number+' '+l.item_code).join(', '));
+  if(stockIssues.length)issues.push(loc('Check batch dates or balance','تحقق من تواريخ وأرصدة التشغيلات')+' · '+stockIssues.map(x=>x.batch_no).join(', '));
+  if(!periodKey&&left!==demand.reduce((n,l)=>n+l.outstanding_qty,0))issues.push(loc('Workbook mismatch','اختلاف مع السجل'));
+  const title=[issues.length?loc('Review required','للمراجعة'):'',data.today,loc('Shortages (pcs)','النقص (قطعة)'),labels[mode],periodText].filter(Boolean).join(' · ');
   const filename='Sial-shortages-'+mode+(periodKey?'-'+periodKey:'');
   const count=grid.length-2,closing=grid.at(-1).at(-1);
   const explanation=cumulative
@@ -126,6 +141,9 @@ function drawShortages(main){
    :loc('Each month shows only its additional shortage. The total adds those amounts once.','يعرض كل شهر النقص الإضافي فقط ويُجمع مرة واحدة في الإجمالي.');
   host.querySelector('.gap-balance').innerHTML=`<div><span>${esc(grid[0].at(-1))}</span><strong>${fmt(closing)} <small>${loc('pcs','قطعة')}</small></strong></div>
     <p>${esc(explanation)}<br>${loc('Free stock is allocated to the earliest due dates first.','يُخصّص المخزون المتاح حسب أقدم موعد استحقاق أولاً.')}</p>`;
+  host.querySelector('.gap-balance').insertAdjacentHTML('beforeend','<div class="align11">'+
+    [[loc('Workbook left','المتبقي'),left],[loc('Reserved','محجوز'),reserved],[loc('Free stock applied','المتاح المخصص'),covered-reserved],[loc('Shortage','النقص'),closing]].map(([k,v])=>'<span>'+k+'<b>'+fmt(v)+'</b></span>').join('')+'</div>');
+  if(issues.length)host.querySelector('.gap-balance').insertAdjacentHTML('beforeend','<details class="warn11"><summary>'+loc('Review before reporting','راجع قبل التصدير')+'</summary>'+esc(issues.join(' · '))+'</details>');
   area.innerHTML=count?releaseTable(grid[0],grid.slice(1)):'<p class="gap-empty">'+loc('No shortages for this period','لا يوجد نقص لهذه الفترة')+'</p>';
   for(const btn of [png,xls,pdf])btn.disabled=!count;
   if(!count||!permitted('export')){png.onclick=xls.onclick=pdf.onclick=null}
@@ -152,8 +170,8 @@ function drawShortages(main){
   area.querySelectorAll('tbody tr:not(:last-child) td:first-child').forEach((cell,i)=>{
    const sku=grid[i+1][0],b=document.createElement('button');b.textContent=sku;b.className='po-link';cell.replaceChildren(b);
    b.onclick=()=>{
-    const gaps=needs.filter(x=>x.item===sku&&x.gap&&inStockWindow(x.month,periodKey,cumulative));
-    const dialog=workspaceDialog(sku+' · '+periodText,gaps.map(x=>'<p>'+orderLink(x.po)+' · '+esc(x.month)+' · '+fmt(x.gap)+' '+loc('pcs','قطعة')+'</p>').join(''));
+    const gaps=needs.filter(x=>x.item===sku&&inStockWindow(x.month,periodKey,cumulative));
+    const dialog=workspaceDialog(sku+' · '+periodText,gaps.map(x=>'<p>'+orderLink(x.po)+' · '+esc(x.month)+' · '+loc('Outstanding','المتبقي')+' '+fmt(x.need)+' · '+loc('Reserved','محجوز')+' '+fmt(x.reserved)+' · '+loc('Shortage','نقص')+' '+fmt(x.gap)+' '+loc('pcs','قطعة')+'</p>').join(''));
     dialog.addEventListener('click',e=>{if(e.target.closest('.po-link'))dialog.close()},true)
    }
   })
@@ -211,7 +229,7 @@ function flagOrders(root){
  const active=can('issue_edit')?problemData.problems.filter(x=>x.status!=='resolved'):[];
  const byNumber=new Map(data.pos.map(p=>[String(p.number),p]));
  const mark=(el,p)=>{
-  if(!p||el.dataset.flagged||el.closest('.week-tools,.builder,dialog,.page-title'))return;
+  if(!p||el.dataset.flagged||el.closest('#ledger9,.week-tools,.builder,dialog,.page-title'))return;
   const issues=active.filter(x=>x.po_id===p.id),late=p.is_pending&&p.urgent;
   if(!late&&!issues.length)return;
   el.dataset.flagged='1';

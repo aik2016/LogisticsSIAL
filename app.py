@@ -285,7 +285,7 @@ class Task(BaseModel):
     details: str = ''
 
 
-RELEASE='20270101-sial.10'
+RELEASE='20270102-sial.11'
 
 @app.get('/release')
 def release():
@@ -349,6 +349,9 @@ def dashboard_data():
                 links.setdefault(inv['po_id'],[]).append(inv)
                 for line_id in inv['line_qty']:
                     shipments.setdefault(line_id,[]).append({key:inv[key] for key in ('asn_number','asn_date','status')})
+        from ledger_actions import details
+        details(c,invoices)
+        unsafe={lot['po_line_id'] for i in invoices if i['status'] in ('booked','dispatched') for lot in i['lots'] if (lot['expiry_date'] or '') < max(today.isoformat(),i['asn_date'] or '')}
         consumed={(i['po_id'],i['asn_number']) for i in invoices if i['asn_number']}
         for order in pos:
             order['manual_asn']=bool(order['asn_number'] and (order['id'],order['asn_number']) not in consumed)
@@ -433,7 +436,7 @@ def dashboard_data():
                 'shipment_history':rows(c,"""SELECT e.po_id,e.status,e.reason,e.created_at,COALESCE(u.username,'') actor
                     FROM po_status_events e LEFT JOIN users u ON u.id=e.user_id
                     WHERE e.status IN ('booked','with_warehouse','returned_to_accountant','dispatched','due_rescheduled') ORDER BY e.id DESC"""),
-                 'lines':[dict(line,shipments=shipments.get(line['id'],[]),outstanding_qty=remaining.get(line['id']),received_qty=net_delivered[line['id']]) for line in rows(c,"""SELECT l.*,p.number po_number,i.pcs_per_box,i.boxes_per_pallet,COALESCE(r.qty,0) reserved_qty
+                 'lines':[dict(line,returned_qty=returns.get(line['id'],0),reservation_issue=line['id'] in unsafe,shipments=shipments.get(line['id'],[]),outstanding_qty=remaining.get(line['id']),received_qty=net_delivered[line['id']]) for line in rows(c,"""SELECT l.*,p.number po_number,i.pcs_per_box,i.boxes_per_pallet,COALESCE(r.qty,0) reserved_qty
                     FROM po_lines l JOIN pos p ON p.id=l.po_id JOIN items i ON i.code=l.item_code
                     LEFT JOIN (SELECT il.po_line_id,SUM(il.quantity) qty FROM invoice_lines il
                     JOIN invoices v ON v.id=il.invoice_id WHERE v.status IN ('booked','dispatched')
@@ -739,7 +742,17 @@ import summaries
 import release_ops
 import team_log
 
+with db() as c:
+    c.execute("CREATE TABLE IF NOT EXISTS ledger_markers(invoice INTEGER PRIMARY KEY REFERENCES invoices(id),mp TEXT DEFAULT '',mrr TEXT DEFAULT '',reason TEXT DEFAULT '')")
+
 class LedgerChange(BaseModel):
+    expected:int=0
+    amounts:dict[str,int]={}
+    reason:str=Field(default='',max_length=500)
+    batch:int=0
+    qty:int=0
+    line_id:int=0
+    actor:str=''
     invoice_id:int=0
     previous:str
     operation:str
@@ -756,13 +769,18 @@ def edit_ledger(po_id:int,v:LedgerChange,request:Request):
         require_action(c,request,'edit' if v.operation=='asn' else 'approve')
         po=c.execute('SELECT * FROM pos WHERE id=?',(po_id,)).fetchone()
         if not po or po['archived']:missing('Order unavailable')
+        if v.operation=='cancel_line' and not request.state.user['is_admin']:raise HTTPException(403,'Admin only')
         iid=v.invoice_id
         row=c.execute('SELECT * FROM invoices WHERE id=? AND po_id=?',(iid,po_id)).fetchone() if iid else po
         if not row or v.previous!='|'.join(row[k] or '' for k in ('status','asn_number','asn_date')):
             raise HTTPException(409,'Shipment changed. Refresh the order.')
         if not iid and c.execute("SELECT 1 FROM invoices WHERE po_id=? AND status IN ('booked','dispatched')",(po_id,)).fetchone():
             missing('Select the existing booking first')
-        if v.operation=='asn':
+        if v.operation in ('cancelled','returned','cancel_line','gr_issued','mrr_returned','mrr_received','mrr_pending','mp_delivered') or (iid and v.operation=='delivered'):
+            from ledger_actions import act
+            v.actor=request.state.user['username']
+            note=act(c,v,po,row)
+        elif v.operation=='asn':
             if iid and row['status'] not in ('booked','dispatched'):missing('Shipment already closed')
             number=v.number.strip()
             if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._/-]*',number):missing('Enter a valid ASN ID')
@@ -777,9 +795,9 @@ def edit_ledger(po_id:int,v:LedgerChange,request:Request):
                 c.execute('UPDATE pos SET asn_number=?,asn_date=? WHERE id=?',(number,day,po_id))
             note=f"ASN {row['asn_number']} {row['asn_date']} → {number} {day}"
         else:
-            if not v.confirmed or v.operation not in ('delivered','uploaded','dispatched'):missing('Confirm the status change')
+            if not v.confirmed or v.operation not in ('booked','delivered','uploaded','dispatched'):missing('Confirm the status change')
             if not iid:
-                if not v.booking or v.booking.po_id!=po_id or v.operation!='delivered':missing('Choose the invoice and stock batch')
+                if not v.booking or v.booking.po_id!=po_id or v.operation not in ('booked','delivered','dispatched'):missing('Choose the invoice and stock batch')
                 if c.execute('SELECT 1 FROM invoices WHERE upper(coalesce(nullif(reference_number,\'\'),number))=upper(?)',(v.booking.number.strip(),)).fetchone():missing('Invoice already booked. Open the original invoice.')
                 for line in v.booking.lines:
                     if not c.execute('SELECT 1 FROM batches WHERE id=? AND expiry_date>=?',(line.batch_id,business_today().isoformat())).fetchone():missing('Choose a valid batch')
@@ -787,7 +805,7 @@ def edit_ledger(po_id:int,v:LedgerChange,request:Request):
                 booking=Invoice(po_id=po_id,number=v.booking.number,lines=v.booking.lines,asn_number=po['asn_number'] if manual else '',asn_date=(po['asn_date'] or '') if manual else '')
                 iid=reserve_invoice(booking,c)['id']
             if v.operation=='uploaded' and row['status']!='gr_issued':missing('Verify the goods receipt in Upload Center before marking this invoice uploaded.')
-            transition_invoice(c,iid,Status(status=v.operation,confirmed=True))
+            if v.operation!='booked':transition_invoice(c,iid,Status(status=v.operation,confirmed=True))
             note=f"Invoice {iid} → {v.operation}"
         c.execute('INSERT INTO audit(user_id,action,target) VALUES(?,?,?)',(request.state.user['id'],'Ledger update',po['number']+' '+note))
         c.execute('INSERT INTO po_status_events(po_id,status,reason,user_id) VALUES(?,?,?,?)',(po_id,v.operation,note,request.state.user['id']))

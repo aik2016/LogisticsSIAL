@@ -242,3 +242,35 @@ def sync_legacy_problems(connection, issue_id=None):
 
 with db() as connection:
     sync_legacy_problems(connection)
+
+class WorkbookNote(BaseModel):
+    remarks:str=Field(min_length=1,max_length=4000)
+    ticket:str=Field(default='',max_length=90)
+    resolved:bool=False
+    previous:int=0
+
+@app.post('/api/problems/workbook/{iid}')
+def workbook_note(iid:int,v:WorkbookNote,request:Request):
+    from app import business_today
+    from followup import require_action
+    with db() as c:
+        c.execute('BEGIN IMMEDIATE')
+        require_action(c,request,'edit')
+        inv=c.execute("SELECT po_id FROM invoices WHERE id=? AND status IN ('delivered','gr_issued','uploaded','paid')",(iid,)).fetchone()
+        if not inv or not v.remarks.strip():raise HTTPException(400,'Check delivery and follow-up')
+        key=f'workbook:{iid}'
+        prev=c.execute('SELECT id FROM po_problems WHERE source_key=?',(key,)).fetchone()
+        status='resolved' if v.resolved else 'open'
+        if (prev[0] if prev else 0)!=v.previous:raise HTTPException(409,'Refresh the workbook')
+        if prev:
+            pid=prev[0]
+            c.execute("UPDATE po_problems SET remarks=?,status=?,resolved_at=CASE WHEN ?='resolved' THEN CURRENT_TIMESTAMP END WHERE id=?",(v.remarks,status,status,pid))
+        else:
+            pid=c.execute("INSERT INTO po_problems(po_id,category,severity,status,remarks,source_key) VALUES(?,'delivery','medium',?,?,?)",(inv[0],status,v.remarks,key)).lastrowid
+        ticket=v.ticket.strip()
+        if ticket:
+            old=c.execute('SELECT problem FROM tickets WHERE ticket=?',(ticket,)).fetchone()
+            if old and old[0]!=pid:raise HTTPException(409,'Ticket already linked to a different issue')
+            if not old:c.execute("INSERT INTO tickets VALUES(?,?,'',?,?,NULL)",(ticket,pid,str(business_today()),str(business_today())))
+        audit(c,request,pid,'Workbook follow-up',v.model_dump())
+        return {'saved':True}

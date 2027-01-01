@@ -342,20 +342,6 @@ def archive_week():
         c.execute('INSERT OR IGNORE INTO weekly_archive(week,content) VALUES(?,?)',(*key,json.dumps(report)))
         c.execute('INSERT OR IGNORE INTO weekly_books VALUES(?,?,?)',(*key,*books))
 
-async def scheduler():
-    while True:
-        try: await asyncio.to_thread(archive_week)
-        except Exception: logging.exception('Weekly archive failed')
-        await asyncio.sleep(900)
-
-@app.on_event('startup')
-async def start_archive():
-    app.state.week_job=asyncio.create_task(scheduler())
-
-@app.on_event('shutdown')
-async def stop_archive():
-    app.state.week_job.cancel()
-
 def invoice_checks(c,receipts):
     # One answer per PO and supplier invoice, even for multiple receipts.
     # Without an invoice reference keep each numbered receipt separate.
@@ -388,7 +374,6 @@ class InvoiceAnswer(BaseModel):
     revision:int
     answer:Literal['yes','no','']
 
-@app.put('/api/reports/weekly/invoice')
 def answer_invoice(v:InvoiceAnswer,request:Request):
     from system_settings import primary,settings
     if not primary(request.state.user):raise HTTPException(403,'Primary admin only')
@@ -409,7 +394,6 @@ def answer_invoice(v:InvoiceAnswer,request:Request):
                          VALUES(?,?,?,?,?,?)""",('' if v.invoice else v.gr,v.po,v.invoice,v.answer,request.state.user['username'],v.revision+1))
         return current()
 
-@app.get('/api/reports/weekly')
 def weekly_report(request:Request,week:date|None=None,live:bool=False,ar:bool|None=None,rolling:bool=False):
     if not financial(request): raise HTTPException(403,'Financial access required')
     from system_settings import settings
@@ -457,7 +441,6 @@ def weekly_report(request:Request,week:date|None=None,live:bool=False,ar:bool|No
                     saved=saved['created'] if saved and not live else None,
                     archive=[r[0] for r in c.execute('SELECT week FROM weekly_archive ORDER BY week DESC')])
 
-@app.get('/api/reports/weekly.xlsx')
 def weekly_excel(request:Request,week:date|None=None,live:bool=False,ar:bool|None=None,rolling:bool=False):
     r=weekly_report(request,week,live,ar,rolling)
     ar=r['language']=='ar'

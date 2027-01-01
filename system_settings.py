@@ -85,8 +85,8 @@ def latest(c):
     return r[0],{**defaults,**saved}
 
 def settings(c=None):
-    if c is not None:return latest(c)[1]
-    with db() as con:return latest(con)[1]
+    if c is not None:return dict(latest(c)[1],weekly=False)
+    with db() as con:return settings(con)
 
 def primary(user):
     return bool(user['is_admin'] and user['username']=='admin')

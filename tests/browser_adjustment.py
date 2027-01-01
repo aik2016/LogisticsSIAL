@@ -102,7 +102,7 @@ BB{n} 100 02-02-2025 01-02-2030 EA 100%"""
                 page.locator('.export6 button').first.click()
             dl.value.save_as('/tmp/asns6.png')
             page.keyboard.press('Escape')
-            assert page.evaluate("api('reports/weekly?rolling=true&week='+data.today).then(r=>r.accepted.filter(x=>x.ASN).length)") == 2
+            assert page.evaluate("fetch('/api/reports/weekly').then(r=>r.status)") == 404
             page.route('**/api/po-pdf/bulk-approve',lambda route:route.fulfill(json={'po_count':1,'po_numbers':['4600175724'],'documents_added':1,'duplicates_skipped':0}))
             page.once('dialog',lambda x:x.accept())
             page.evaluate("async()=>{previewState={kind:'pdf',files:[new File(['x'],'po.pdf')],fingerprints:[]}; await approvePDFs()}")

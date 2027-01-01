@@ -67,21 +67,8 @@ with tempfile.TemporaryDirectory() as folder:
             snap('home4')
             run("go('reports')")
             snap('library4')
-            run("weeklyPage()")
-            snap('week4')
-            run('''missingProof=()=>Array.from({length:141},(_,i)=>({number:String(3000000000+i),destination:'University clinic '+i,kind:i%2?'MRR':'RCV'}));drawWeek()''')
-            page.click('[data-edit=proof]')
-            assert page.locator('.choices4 label').count()==141
-            page.click('button[data-all="0"]')
-            page.click('button[data-all="1"]')
-            page.click('#workspace-dialog .primary')
-            page.fill('#add-line textarea','Arrange delivery to Madinah on Thursday.')
-            page.click('#add-line .primary')
-            snap('brief4')
-            with page.expect_download() as dl:
-                page.click('#pdf')
             from pypdf import PdfReader
-            assert len(PdfReader(dl.value.path()).pages)==1
+            assert "Weekly report" not in page.locator("main").inner_text()
             run('openShortages()')
             snap('stock4')
             with page.expect_download() as dl:
@@ -128,7 +115,7 @@ with tempfile.TemporaryDirectory() as folder:
             run("go('studio')")
             snap('assign4')
             page.set_viewport_size({'width':390,'height':844})
-            run("toggleLang();weeklyPage()")
+            run("toggleLang();go('ledgerView')")
             snap("ar4")
             assert page.evaluate('document.documentElement.scrollWidth')<=390
             assert not errors,errors

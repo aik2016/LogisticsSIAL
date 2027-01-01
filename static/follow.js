@@ -617,8 +617,9 @@
   }
   function controls(){
     return '<div class="dc-panel"><div class="dc-tools">'+
-      (permitted('approve') ? action(say('Review first','مراجعة أولاً'),'mode(false)',!automatic()?'primary':'secondary')+
-      action(say('Auto-approve verified','اعتماد المطابق تلقائياً'),'mode(true)',automatic()?'primary':'secondary') : '')+
+      (permitted('approve')?`<select aria-label="${say('Approval mode','طريقة الاعتماد')}" class="mode10" onchange="follow.mode(this.value==='auto')" ${busy?'disabled':''}>
+      <option value="auto" ${automatic()?'selected':''}>${say('Auto-approve verified','اعتماد المطابق تلقائياً')}</option>
+      <option value="manual" ${!automatic()?'selected':''}>${say('Review first','مراجعة أولاً')}</option></select>`:'')+
       '<form data-inbox><input type="search" name="q" aria-label="ASN / PO" placeholder="'+say('ASN, PO or file','الإشعار أو الأمر أو الملف')+'" value="'+esc(query)+'">'+
       '<button '+(busy?'disabled':'')+'>'+say('ASN history','سجل إشعارات الشحن')+'</button></form></div>'+
       (progress?'<strong role="status">'+esc(progress)+'</strong>':'')+
@@ -675,13 +676,13 @@
      <div class="dc-choice">${picker(chosen)}<span></span></div> ${can('invoice_edit')?controls():''}</div>
      <div class="metrics8">${titles.map((label,k)=>`<button class="state${k}" aria-pressed="${bucket===k}" onclick="follow.bucket(${k})">${label}<strong>${queue.filter(s=>!k||!s.saved&&category(s)===k).length}</strong></button>`).join('')}</div>
      <div class="bar8"><input id="term8" type="search" aria-label="Search" placeholder="${say('Search ASN, PO, destination…','بحث في الشحنات…')}" value="${esc(term8)}" oninput="follow.filter8(this)">
-      <select aria-label="Status" onchange="follow.bucket(+this.value)">${titles.map((x,k)=>`<option value="${k}" ${k===bucket?'selected':''}>${k?x:t('all')}</option>`).join('')}</select>
+      <select hidden aria-label="Status" onchange="follow.bucket(+this.value)">${titles.map((x,k)=>`<option value="${k}" ${k===bucket?'selected':''}>${k?x:t('all')}</option>`).join('')}</select>
       <input id="date8" aria-label="Delivery date" title="${t('delivery')}" type="date" value="${date8}" onchange="follow.filter8(this)">
       ${bulk(move7,-2,say('Approve dates','اعتماد المواعيد'))}${bulk(s=>ready(s)&&!repeated(s),-1,say('Approve ready','اعتماد الجاهز'))}
       ${queue.some(s=>s.asn)&&permitted('export')?action(say('Schedule','الجدول'),'preview7()','secondary'):''}
-      ${action(room8?say('Compact','مضغوط'):say('Comfortable','مريح'),'density8()','secondary')}</div>
-     <div class="grid8"><div class="line8 head8">${heads.map(h=>'<span>'+h+'</span>').join('')}</div>
-     ${rows||'<p>'+say('No matching records','لا توجد سجلات مطابقة')+'</p>'}</div></section>`
+      ${action(room8?say('Compact','مضغوط'):say('Comfortable','مريح'),'density8()','secondary density10')}</div>
+     <div class="grid8"><div class="line8 head8" ${queue.some(x=>visible8(x)&&x.asn)?'':'hidden'}>${heads.map(h=>'<span>'+h+'</span>').join('')}</div>
+     ${rows||'<p>'+(queue.length?say('No matching records','لا توجد سجلات مطابقة'):say('Drop files here or choose Upload files','اسحب الملفات هنا أو اختر رفع ملفات'))+'</p>'}</div></section>`
   }
   const draw = () => {
     const el = document.querySelector('#fq');
@@ -691,8 +692,8 @@
       el.querySelector('.grid8').scrollTop=y;
       desk6.decorate(el,chosen,queue,busy);
       const banner=el.querySelector('.asn-banner');
-      banner.ondragover=e=>e.preventDefault();
-      banner.ondrop=e=>{e.preventDefault();read(e.dataTransfer)};
+      el.ondragover=e=>e.preventDefault();
+      el.ondrop=e=>{e.preventDefault();read(e.dataTransfer)};
     }
   };
   let chosen='', originals=new Map();

@@ -285,7 +285,7 @@ class Task(BaseModel):
     details: str = ''
 
 
-RELEASE='20270101-sial.9'
+RELEASE='20270101-sial.10'
 
 @app.get('/release')
 def release():
@@ -349,7 +349,9 @@ def dashboard_data():
                 links.setdefault(inv['po_id'],[]).append(inv)
                 for line_id in inv['line_qty']:
                     shipments.setdefault(line_id,[]).append({key:inv[key] for key in ('asn_number','asn_date','status')})
+        consumed={(i['po_id'],i['asn_number']) for i in invoices if i['asn_number']}
         for order in pos:
+            order['manual_asn']=bool(order['asn_number'] and (order['id'],order['asn_number']) not in consumed)
             linked=links.get(order['id'],[])
             if linked:
                 order['active_asns']=[dict(number=i['asn_number'],date=i['asn_date']) for i in linked]
@@ -736,3 +738,57 @@ import reconciliation
 import summaries
 import release_ops
 import team_log
+
+class LedgerChange(BaseModel):
+    invoice_id:int=0
+    previous:str
+    operation:str
+    number:str=Field(default='',max_length=80)
+    delivery:str=''
+    confirmed:bool=False
+    booking:Invoice|None=None
+
+@app.patch('/api/invoices/ledger/{po_id}')
+def edit_ledger(po_id:int,v:LedgerChange,request:Request):
+    from followup import require_action
+    with db() as c:
+        c.execute('BEGIN IMMEDIATE')
+        require_action(c,request,'edit' if v.operation=='asn' else 'approve')
+        po=c.execute('SELECT * FROM pos WHERE id=?',(po_id,)).fetchone()
+        if not po or po['archived']:missing('Order unavailable')
+        iid=v.invoice_id
+        row=c.execute('SELECT * FROM invoices WHERE id=? AND po_id=?',(iid,po_id)).fetchone() if iid else po
+        if not row or v.previous!='|'.join(row[k] or '' for k in ('status','asn_number','asn_date')):
+            raise HTTPException(409,'Shipment changed. Refresh the order.')
+        if not iid and c.execute("SELECT 1 FROM invoices WHERE po_id=? AND status IN ('booked','dispatched')",(po_id,)).fetchone():
+            missing('Select the existing booking first')
+        if v.operation=='asn':
+            if iid and row['status'] not in ('booked','dispatched'):missing('Shipment already closed')
+            number=v.number.strip()
+            if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._/-]*',number):missing('Enter a valid ASN ID')
+            try: day=date.fromisoformat(v.delivery).isoformat()
+            except ValueError:missing('Choose an ASN date')
+            if c.execute("SELECT 1 FROM invoices WHERE upper(asn_number)=upper(?) AND id<>? AND status!='cancelled' UNION ALL SELECT 1 FROM pos WHERE upper(asn_number)=upper(?) AND id<>?",(number,iid,number,po_id)).fetchone():missing('ASN already linked to another shipment')
+            if iid:
+                if c.execute("SELECT 1 FROM invoice_lines l JOIN batches b ON b.id=l.batch_id WHERE l.invoice_id=? AND b.expiry_date<?",(iid,day)).fetchone():missing('Batch expires before delivery')
+                c.execute('UPDATE invoices SET asn_number=?,asn_date=? WHERE id=?',(number,day,iid))
+                c.execute('UPDATE tasks SET planned_delivery_date=?,asn_date=?,asn_number=? WHERE shipment_invoice_id=?',(day,day,number,iid))
+            if not iid or po['asn_number']==row['asn_number'] or not po['asn_number']:
+                c.execute('UPDATE pos SET asn_number=?,asn_date=? WHERE id=?',(number,day,po_id))
+            note=f"ASN {row['asn_number']} {row['asn_date']} → {number} {day}"
+        else:
+            if not v.confirmed or v.operation not in ('delivered','uploaded','dispatched'):missing('Confirm the status change')
+            if not iid:
+                if not v.booking or v.booking.po_id!=po_id or v.operation!='delivered':missing('Choose the invoice and stock batch')
+                if c.execute('SELECT 1 FROM invoices WHERE upper(coalesce(nullif(reference_number,\'\'),number))=upper(?)',(v.booking.number.strip(),)).fetchone():missing('Invoice already booked. Open the original invoice.')
+                for line in v.booking.lines:
+                    if not c.execute('SELECT 1 FROM batches WHERE id=? AND expiry_date>=?',(line.batch_id,business_today().isoformat())).fetchone():missing('Choose a valid batch')
+                manual=po['asn_number'] and not c.execute("SELECT 1 FROM invoices WHERE asn_number=?",(po['asn_number'],)).fetchone()
+                booking=Invoice(po_id=po_id,number=v.booking.number,lines=v.booking.lines,asn_number=po['asn_number'] if manual else '',asn_date=(po['asn_date'] or '') if manual else '')
+                iid=reserve_invoice(booking,c)['id']
+            if v.operation=='uploaded' and row['status']!='gr_issued':missing('Verify the goods receipt in Upload Center before marking this invoice uploaded.')
+            transition_invoice(c,iid,Status(status=v.operation,confirmed=True))
+            note=f"Invoice {iid} → {v.operation}"
+        c.execute('INSERT INTO audit(user_id,action,target) VALUES(?,?,?)',(request.state.user['id'],'Ledger update',po['number']+' '+note))
+        c.execute('INSERT INTO po_status_events(po_id,status,reason,user_id) VALUES(?,?,?,?)',(po_id,v.operation,note,request.state.user['id']))
+    return {'saved':True}

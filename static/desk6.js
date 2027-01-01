@@ -2,36 +2,27 @@
 const desk6=(()=>{
  const t=(en,ar)=>loc(en,ar);
  function decorate(el,kind,queue,busy){
-  const cards=[
-   ['PO','files',t('Purchase orders','أوامر الشراء'),t('New orders & amendments','أوامر جديدة وتعديلات')],
-   ['ASN','truck',t('Shipping notices','إشعارات الشحن'),t('ASN review & booking','مراجعة الإشعار والحجز')],
-   ['GR','clipboard-check',t('Goods receipts','إشعارات الاستلام'),t('GR acknowledgements','مستندات الاستلام GR')],
-   ['payment','banknote',t('Payments','المدفوعات'),t('NUPCO payment file','ملف مدفوعات نوبكو')],
-   ['odoo','boxes',tr('inventory'),t('Compare Odoo stock','مقارنة رصيد أودو')],
-   ['','folder-open',t('Other documents','مستندات أخرى'),t('Invoices, MRR, RCV & mixed files','فواتير وملفات متنوعة')]
-  ].filter(([k])=>k==='odoo'?canOdoo():k==='ASN'?can('invoice_edit'):k==='payment'?can('accounting_edit'):true);
   const choices=el.querySelector('.dc-choice'),banner=el.querySelector('.asn-banner');
-  if(kind)banner.querySelector('h3').textContent=el.querySelector('#dc-kind').selectedOptions[0]?.textContent||tr('imports');
-  choices.querySelector('span').hidden=!!kind&&kind!=='ASN';
-  el.insertAdjacentHTML('afterbegin',`<div class="desk6"><div class="links6 workspace-tabs">
-   <button class="primary" onclick="desk6.activity()">${t("Today's uploads","مرفوعات اليوم")}</button>
-   ${['pos_view','pos_edit','invoice_edit','reports_view'].some(can)?`<button class="secondary" onclick="go('shipments')">${t('Shipments','الشحنات')}</button>`:''}
-   <button class="secondary" data-attention>${t('Needs attention','تحتاج مراجعة')}</button>
-   <button class="secondary" onclick="go('runs')">${tr('runs')}</button>
-   ${can('pos_edit')?`<button class="secondary" onclick="go('library')">${t('Archive','الأرشيف')}</button>`:''}
-</div>
-   <div class="cards6">${cards.map(([k,ico,title,subtitle])=>`<button data-kind="${k}" ${busy?'disabled':''} aria-pressed="${!!kind&&kind===k}"><i data-lucide="${ico}"></i><span>${title}<small>${subtitle}</small></span><b><i data-lucide="arrow-up-right"></i></b></button>`).join('')}</div></div>`);
+  const menu=document.createElement('details');
+  menu.className='more10';
+  menu.innerHTML=`<summary>${t('More','المزيد')} ▾</summary><div>
+   <button onclick="desk6.activity()">${t("Today's uploads","مرفوعات اليوم")}</button>
+   ${['pos_view','pos_edit','invoice_edit','reports_view'].some(can)?`<button onclick="go('shipments')">${t('Shipments','الشحنات')}</button>`:''}
+   <button data-attention>${t('Needs attention','تحتاج مراجعة')}</button>
+   <button onclick="go('runs')">${tr('runs')}</button>
+   ${can('pos_edit')?`<button onclick="go('library')">${t('Archive','الأرشيف')}</button>`:''}
+   </div>`;
+  el.querySelector('.entry8').append(menu);
+  const extras=menu.querySelector('div');
+  for(const node of el.querySelectorAll('[data-inbox],.density10'))extras.append(node);
+  menu.addEventListener('click',e=>{if(e.target.closest('button:not([data-inbox] button)'))menu.open=false});
+  menu.onfocusout=e=>{if(e.relatedTarget&&!menu.contains(e.relatedTarget))menu.open=false};
+  const bar=el.querySelector('.bar8');
+  el.querySelector('.entry8').insertBefore(bar,menu);
   el.querySelector('[data-attention]').onclick=()=>{
    const h=document.querySelector('.upload-history-panel');
    if(h){h.open=true;h.scrollIntoView({block:'start'})}
   };
-  el.querySelectorAll('[data-kind]').forEach(b=>b.onclick=()=>{
-   follow.choose(b.dataset.kind);
-   document.querySelector('#fq input[type=file]').click()
-  });
-  const tools=el.querySelector('.dc-tools');
-  if(tools&&kind&&kind!=='ASN'&&!queue.some(s=>s.asn))tools.hidden=true;
-  if(queue.length)el.querySelector('.cards6').classList.add('small6');
   window.lucide?.createIcons()
  }
  function receipt(numbers){

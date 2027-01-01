@@ -127,7 +127,9 @@ async function submitSpecialWorkbook(e){e.preventDefault();const button=e.target
 const originalApplySeed=applySeed;
 applySeed=async function(){if(!uploadCurrent)return originalApplySeed();if(previewState?.kind!=='seed'||previewState.file!==uploadCurrent.file)return;
 if(previewState.seedKind==='due_region'&&!confirm(loc('Apply this workbook and archive orders missing from it?','تطبيق الملف وأرشفة الأوامر غير الموجودة فيه؟')))return;
-try{const r=await api(`uploads/${uploadCurrent.id}/workbook-submit`,'POST',{kind:previewState.seedKind,fingerprint:previewState.fingerprint});document.getElementById('seed-preview').innerHTML=`<p>${fmt(r.rows||0)} rows processed.</p><pre class="source-extract">${esc(JSON.stringify(r,null,2))}</pre>`;previewState=null;if(!r.conflicts?.length){follow.completeUpload(uploadCurrent.id);uploadCurrent=null;await refresh()}else loadUploadHistory();toast(bilingual('Workbook processed','تمت معالجة الملف'))}catch(x){toast(x.message)}};
+try{const r=await api(`uploads/${uploadCurrent.id}/workbook-submit`,'POST',{kind:previewState.seedKind,fingerprint:previewState.fingerprint});const panel=document.querySelector('#upload-review');
+panel.innerHTML=`<section class="card result10"><strong>${fmt(r.rows||0)} ${loc('rows processed','صفوف تمت معالجتها')}</strong>
+${r.conflicts?.length?`<details><summary>${fmt(r.conflicts.length)} · ${loc('Check these orders','راجع هذه الأوامر')}</summary><p>${r.conflicts.map(x=>esc(String(x))).join(' · ')}</p></details>`:''}</section>`;previewState=null;if(!r.conflicts?.length){follow.completeUpload(uploadCurrent.id);uploadCurrent=null;await refresh()}else loadUploadHistory();toast(bilingual('Workbook processed','تمت معالجة الملف'))}catch(x){toast(x.message)}};
 
 const originalDocumentPanel=poDocumentPanel;
 poDocumentPanel=function(p){return originalDocumentPanel(p).replace(/<form class="form one" onsubmit="uploadRelated[\s\S]*?<\/form>/,`<button class="primary" onclick="openUploadCenter(${p.id})">Upload and review documents</button>`)};

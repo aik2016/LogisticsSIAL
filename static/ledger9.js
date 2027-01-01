@@ -44,16 +44,16 @@ const ledger9=(()=>{
      for(const invoice of shown){
        const group=invoice?[invoice]:invoices;
        const values=k=>[...new Set(group.map(i=>i[k]).filter(Boolean))].join(' · ');
-       const asn=values('asn_number');
+       const manual=p.manual_asn&&!group.length&&!done&&!up&&!p.active_asns?.length&&!p.booked_qty&&['open','asn_booked'].includes(p.status);const asn=values('asn_number')||(manual?p.asn_number:'');
        const ref=group.map(i=>i.reference_number||i.number).filter(Boolean).join(' · ');
        const dateKey=done||up?(invoice?.delivered_at||'').slice(0,10):l.due_date;
        if(state.from&&(!dateKey||dateKey<state.from)||state.to&&(!dateKey||dateKey>state.to))continue;
        if(![p.number,p.customer_po,l.item_code,address,ref,asn,p.region].join(' ').toLowerCase().includes(state.term.trim().toLowerCase()))continue;
-       const status=up?t('Uploaded','مرفوع'):done?t('Delivered','تم التسليم'):group.some(i=>i.status==='dispatched')?t('Dispatched','شُحنت'):asn?t('ASN booked','محجوز'):l.received_qty?t('Partial','جزئي'):t('Pending','معلق');
+       const status=up?t('Uploaded','مرفوع'):done?t('Delivered','تم التسليم'):group.some(i=>i.status==='dispatched')?t('Dispatched','شُحنت'):asn&&manual?t('ASN entered','تم إدخال الإشعار'):asn?t('ASN booked','محجوز'):l.received_qty?t('Partial','جزئي'):t('Pending','معلق');
        const quantity=invoice?invoice.line_qty[l.id]:done||up?l.received_qty:l.quantity;
        const days=(Date.parse(l.due_date)-Date.parse(data.today))/86400000;
        const shade=done||up||!Number.isFinite(days)?'':days<0?'late':days<=7?'soon':days<=14?'near':'later';
-       result.push({p,l,quantity,dateKey,shade,cells:[status,ref,done||up?date(dateKey):[...new Set(group.map(i=>date(i.asn_date)))].join(' · '),asn,p.number,l.item_code,fmt(quantity),fmt(l.outstanding_qty),date(l.due_date),address,p.customer_po]})
+       result.push({p,l,quantity,dateKey,shade,group,cells:[status,ref,done||up?date(dateKey):manual?date(p.asn_date):[...new Set(group.map(i=>date(i.asn_date)))].join(' · '),asn,p.number,l.item_code,fmt(quantity),fmt(l.outstanding_qty),date(l.due_date),address,p.customer_po]})
      }
    }
    result.sort((a,b)=>(done||up?-1:1)*String(a.dateKey||'').localeCompare(String(b.dateKey||''))||a.p.number.localeCompare(b.p.number));
@@ -61,6 +61,76 @@ const ledger9=(()=>{
    const left=new Map(result.map(r=>[r.l.id,r.l.outstanding_qty]));
    el.querySelector('.totals9').textContent=[new Set(result.map(r=>r.p.id)).size+' '+t('POs','أوامر'),fmt(result.reduce((n,r)=>n+Number(r.quantity||0),0))+' '+headers[6],fmt([...left.values()].reduce((a,b)=>a+b,0))+' '+headers[7]].join('     /     ');
    el.querySelector('.sheet9').innerHTML='<table><thead><tr>'+headers.map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody>'+result.map(({p,cells,shade})=>'<tr>'+cells.map((v,i)=>'<td class="'+(i===8?shade:'')+'">'+(i===4?'<button onclick="openPO('+Number(p.id)+')">'+val(v)+'</button>':'<bdi>'+val(v)+'</bdi>')+'</td>').join('')+'</tr>').join('')+'</tbody></table>'+(result.length?'':'<p>'+t('No matching orders','لا توجد أوامر مطابقة')+'</p>');
+   const sheet=el.querySelector('.sheet9');
+   if(can('invoice_edit')&&!up)result.forEach(({p,l,group},idx)=>{
+     const row=sheet.querySelector('tbody').rows[idx];
+     if(!group.length&&(done||p.booked_qty))return;
+     const edit=(col,inv)=>{
+       const source=inv||p;
+       const previous=[source.status,source.asn_number,source.asn_date].join('|');
+       const send=async change=>{
+         const offset=[sheet.scrollLeft,sheet.scrollTop];
+         await api('invoices/ledger/'+p.id,'PATCH',{previous,invoice_id:inv?.id||0,...change});
+         await refresh();
+         document.querySelector('#ledger9 .sheet9')?.scrollTo(...offset);
+         toast(t('Saved','تم الحفظ'))
+       };
+       if(col){
+         const cells=[row.cells[3],row.cells[2]];
+         if(sheet.querySelector('.edit10'))return;
+         cells[0].innerHTML='<input class="edit10" aria-label="ASN ID" maxlength="80">';
+         cells[1].innerHTML='<input class="edit10" aria-label="ASN date" type="date">';
+         const [number,delivery]=cells.map(c=>c.firstChild);
+         if(inv||p.manual_asn){number.value=source.asn_number||'';delivery.value=source.asn_date||''}
+         const save=document.createElement('button');save.textContent='✓';save.title=t('Save','حفظ');
+         const cancel=document.createElement('button');cancel.textContent='×';cancel.title=t('Cancel','إلغاء');
+         cells[0].append(save,cancel);
+         cancel.onclick=update;
+         save.onclick=async()=>{
+           if(save.disabled)return;
+           if(!number.value.trim())return number.focus();
+           if(!delivery.value)return delivery.focus();
+           save.disabled=true;
+           try{await send({operation:'asn',number:number.value,delivery:delivery.value})}
+           catch(e){toast(e.message);save.disabled=false}
+         };
+         for(const field of [number,delivery])field.onkeydown=e=>{
+           if(e.key==='Escape')update();
+           if(e.key==='Enter'){e.preventDefault();save.click()}
+         };
+         (col===3?number:delivery).focus();return
+       }
+       const batch=(data.batches||[]).filter(b=>b.item_code===l.item_code&&b.free_quantity>0&&b.expiry_date>=data.today);
+       const dialog=workspaceDialog('PO '+p.number+' · '+(inv?.reference_number||inv?.number||l.item_code),
+         '<form class="form one ledgerForm10"><label>'+t('Status','الحالة')+'<select name="stage">'+
+         (done?'<option value="uploaded">'+t('Invoiced up → INV-UP','تم رفع الفاتورة')+'</option>':
+         '<option value="delivered">'+t('Delivered → Done','تم التسليم')+'</option>'+(inv?.status==='booked'?'<option value="dispatched">'+t('Dispatched','تم الشحن')+'</option>':''))+'</select></label>'+
+         (inv?'<p>'+t('Entire invoice','كامل الفاتورة')+' · '+fmt(inv.quantity)+' '+t('pcs','قطعة')+' · '+Object.keys(inv.line_qty).length+' '+t('lines','بنود')+'</p>':
+         '<label>'+t('Invoice number','رقم الفاتورة')+'<input required name="ref"></label><label>'+t('Batch · available','التشغيلة · المتاح')+'<select required name="lot"><option value="">'+t('Choose batch','اختر التشغيلة')+'</option>'+batch.map(b=>'<option value="'+b.id+'">'+val(b.batch_no)+' · '+fmt(b.free_quantity)+'</option>').join('')+'</select></label><label>'+t('Quantity','الكمية')+'<input name="qty" required type="number" min="1" max="'+l.outstanding_qty+'" value="'+l.outstanding_qty+'"></label>')+
+         '<p role="alert"></p><button class="primary">'+t('Confirm','تأكيد')+'</button></form>');
+       const f=dialog.querySelector('form'),msg=f.querySelector('p[role]'),btn=f.querySelector('button');
+       f.onchange=()=>{msg.textContent=f.stage.value==='delivered'?t('Delivery deducts stock.','سيتم خصم المخزون عند التسليم.'):''};
+       f.onchange();
+       if(!inv&&!batch.length){msg.textContent=t('No available batch. Check Inventory first.','لا توجد تشغيلة متاحة. راجع المخزون.');btn.disabled=true}
+       f.onsubmit=async e=>{
+         e.preventDefault();btn.disabled=true;
+         try{
+           await send({operation:f.stage.value,confirmed:true,booking:inv?null:{number:f.ref.value,po_id:p.id,lines:[{po_line_id:l.id,batch_id:+f.lot.value,quantity:+f.qty.value}]}});
+           dialog.close()
+         }catch(err){msg.textContent=err.message;btn.disabled=false}
+       }
+     };
+     for(const col of done?[0]:[0,2,3]){
+       const cell=row.cells[col],button=document.createElement('button');
+       button.className='cell10';button.textContent=cell.textContent||'＋';
+       button.title=headers[col]+' · '+p.number;cell.replaceChildren(button);
+       button.onclick=()=>{
+         if(group.length<2)return edit(col,group[0]);
+         const d=workspaceDialog(t('Choose shipment','اختر الشحنة'),group.map(i=>'<button class="secondary">'+val(i.asn_number||i.number)+' · '+fmt(i.quantity)+'</button>').join(''));
+         d.querySelectorAll('.secondary').forEach((b,i)=>b.onclick=()=>{d.close();edit(col,group[i])})
+       }
+     }
+   });
  }
  el.querySelector('nav').onclick=e=>{if(!e.target.dataset.tab)return;state.tab=tabs[+e.target.dataset.tab];update()};
  el.querySelector('.filters9 button').onclick=()=>{search.value=from.value=to.value='';search.oninput()};

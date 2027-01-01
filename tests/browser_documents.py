@@ -60,7 +60,7 @@ BB{n} 100 02-02-2025 01-02-2030 EA 100%"""
             assert page.evaluate('document.documentElement.scrollWidth')<=390
             page.evaluate('toggleLang()')
             page.set_viewport_size({'width':1440,'height':900})
-            page.get_by_text('Review first',exact=True).click()
+            page.select_option('.mode10','manual')
             page.set_input_files('#fq input[type=file]', files[:15])
             page.wait_for_selector('#fq input[type=file]:enabled',state='attached',timeout=90000)
             for w,h in [(1440,900),(1280,800),(390,820)]:
@@ -76,7 +76,7 @@ BB{n} 100 02-02-2025 01-02-2030 EA 100%"""
             page.wait_for_selector('.record8')
             page.screenshot(path='/tmp/ar8.png')
             page.evaluate('toggleLang()')
-            page.get_by_text('Auto-approve verified',exact=True).click()
+            page.select_option('.mode10','auto')
             page.set_input_files('#fq input[type=file]', files)
             page.wait_for_selector('#fq input[type=file]:enabled',state='attached',timeout=90000)
             print(page.locator('#fq').inner_text()[:1400],flush=True)
@@ -91,6 +91,7 @@ BB{n} 100 02-02-2025 01-02-2030 EA 100%"""
             page.reload()
             page.wait_for_selector('[data-nav=imports]')
             page.evaluate('follow.inbox()')
+            page.click('.more10 summary')
             page.locator('[data-inbox] button').click()
             page.wait_for_function("document.querySelectorAll('.asn-row.done').length===0")
             from openpyxl import Workbook
@@ -103,7 +104,7 @@ BB{n} 100 02-02-2025 01-02-2030 EA 100%"""
                 c.execute("UPDATE pos SET customer='Manually edited',address='Protected site' WHERE id=1")
             assert page.locator('#fq input[type=file]').count()==1
             assert not page.locator('.upload-mode-switch').count()
-            page.get_by_text('Review first',exact=True).click()
+            page.select_option('.mode10','manual')
             page.set_input_files('#fq input[type=file]',[files[0],sheet])
             page.wait_for_selector('#fq input[type=file]:enabled',state='attached')
             page.wait_for_selector('.asn-row.duplicate')

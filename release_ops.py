@@ -29,13 +29,6 @@ def check(ok, message):
     if not ok:
         raise HTTPException(422,message)
 
-@app.get('/api/assignees')
-def people(request:Request):
-    if not request.state.user['is_admin']:
-        raise HTTPException(403)
-    with db() as c:
-        return rows(c,"SELECT username,role,active FROM users WHERE active=1 ORDER BY username")
-
 def format_sheet(ws, ar=False):
     ws.sheet_view.rightToLeft=ar
     ws.sheet_view.showGridLines=False
@@ -468,65 +461,6 @@ from updates import DOCS
 from pathlib import Path
 from pydantic import BaseModel
 
-class FileJob(BaseModel):
-    po:int
-    kind:str
-    assignee:str
-    source:int|None=None
-
-@app.get('/api/work-files')
-def work_files(request:Request):
-    u=request.state.user
-    with db() as c:
-        tasks=rows(c,"""SELECT w.*,p.number,coalesce(u.username,'Unassigned') username FROM file_work w JOIN pos p ON p.id=w.po
-          LEFT JOIN users u ON u.id=w.assignee WHERE ? OR w.assignee=? ORDER BY w.done IS NOT NULL,w.id DESC""",(u['is_admin'],u['id']))
-        grs=rows(c,"""SELECT d.id,d.po_id,d.filename,coalesce(g.number,f.number) gr FROM po_documents d
-          LEFT JOIN gr_postings g ON g.document=d.id LEFT JOIN gr_files f ON f.document=d.id
-          WHERE d.document_type='GR' AND d.deleted_at IS NULL ORDER BY d.id DESC""") if u['is_admin'] else []
-    return dict(tasks=tasks,grs=grs)
-
-@app.post('/api/work-files')
-def create_work(request:Request,v:FileJob):
-    u=request.state.user
-    if not u['is_admin']: raise HTTPException(403)
-    with db() as c:
-        c.execute('BEGIN IMMEDIATE')
-        p=c.execute('SELECT * FROM pos WHERE id=?',(v.po,)).fetchone()
-        who=c.execute("SELECT id FROM users WHERE username=? AND active=1 AND role!='warehouse'",(v.assignee,)).fetchone()
-        check(p and who and v.kind in ('ASN','Invoice','Final invoice','MRR','RCV'),'Check assignment')
-        address=(str(p['address'])+' '+str(p['address_ar'])).lower()
-        if v.kind=='Final invoice':
-            check(c.execute("SELECT 1 FROM po_documents WHERE po_id=? AND id=? AND document_type='GR' AND deleted_at IS NULL",(v.po,v.source)).fetchone(),'Choose a GR')
-        else:
-            check(v.source is None,'Unexpected GR')
-        if v.kind in ('MRR','RCV'):
-            check('nupco' not in address and 'نوبكو' not in address,'NUPCO destination requires booking')
-            if v.kind=='MRR':
-                check(re.search('mngh|ngha|national guard|الحرس الوطني',address),'Select an MNGH destination')
-        check(not c.execute('SELECT 1 FROM file_work WHERE po=? AND kind=? AND source IS ? AND (done IS NULL OR source IS NOT NULL)',(v.po,v.kind,v.source)).fetchone(),'Already assigned')
-        return c.execute('INSERT INTO file_work(po,kind,assignee,source,actor) VALUES(?,?,?,?,?)',(v.po,v.kind,who[0],v.source,u['username'])).lastrowid
-
-@app.post('/api/work-files/{key}')
-def complete_work(key:int,request:Request,file:UploadFile):
-    raw=file.file.read(15000001)
-    check(raw.startswith(b'%PDF-') and len(raw)<=15000000,'Attach a PDF up to 15 MB')
-    from pypdf import PdfReader
-    try: valid=len(PdfReader(io.BytesIO(raw)).pages)>0
-    except Exception:valid=False
-    check(valid,'Unreadable PDF')
-    digest=hashlib.sha256(raw).hexdigest()
-    name=secrets.token_hex(18)+'.pdf'
-    with db() as c:
-        c.execute('BEGIN IMMEDIATE')
-        t=c.execute('SELECT * FROM file_work WHERE id=? AND assignee=? AND done IS NULL',(key,request.state.user['id'])).fetchone()
-        check(t,'Not assigned or already completed')
-        check(not c.execute('SELECT 1 FROM po_documents WHERE sha256=?',(digest,)).fetchone(),'Already uploaded')
-        kind='Invoice' if t['kind']=='Final invoice' else t['kind']
-        doc=c.execute('INSERT INTO po_documents(po_id,filename,stored_name,sha256,document_type) VALUES(?,?,?,?,?)',(t['po'],Path(file.filename or 'file.pdf').name[:120],name,digest,kind)).lastrowid
-        c.execute('UPDATE file_work SET output=?,done=CURRENT_TIMESTAMP WHERE id=?',(doc,key))
-        (DOCS/name).write_bytes(raw)
-    return doc
-
 HEADINGS = {
     'PO':'رقم الأمر','PO Number':'رقم الأمر','Item':'الصنف','Item Code':'رمز الصنف','SKU':'الرمز',
     'Qty':'الكمية','Due Date':'تاريخ الاستحقاق','Due date':'الاستحقاق','Delivery Address':'عنوان التسليم',
@@ -560,35 +494,3 @@ def style_export(book,ar,summary=None):
                 ws.column_dimensions['B'].width=46
             continue
         format_sheet(ws,ar)
-
-def require_booking_file(c,key):
-    missing=c.execute("""SELECT f.kind FROM booking_file f LEFT JOIN po_documents d ON d.id=f.document AND d.deleted_at IS NULL
-        WHERE f.task=? AND d.id IS NULL""",(key,)).fetchone()
-    if missing:raise HTTPException(422,'Attach PDF · '+missing[0])
-
-@app.post('/api/shipment-booking/{key}/attachment')
-def attach_booking(key:int,request:Request,file:UploadFile):
-    from shipment_workflow import assignment
-    raw=file.file.read(15000001)
-    check(raw.startswith(b'%PDF-') and len(raw)<=15000000,'Attach a PDF up to 15 MB')
-    from pypdf import PdfReader
-    try: valid=len(PdfReader(io.BytesIO(raw)).pages)>0
-    except Exception:valid=False
-    check(valid,'Unreadable PDF')
-    digest=hashlib.sha256(raw).hexdigest()
-    name=secrets.token_hex(18)+'.pdf'
-    with db() as c:
-        c.execute('BEGIN IMMEDIATE')
-        t=assignment(c,key,request.state.user)
-        check(t['status'] in ('open','returned','in_progress','submitted'),'Booking closed')
-        f=c.execute('SELECT * FROM booking_file WHERE task=? AND document IS NULL',(key,)).fetchone()
-        check(f,'File not requested or already attached')
-        existing=c.execute('SELECT * FROM po_documents WHERE sha256=?',(digest,)).fetchone()
-        if existing:
-            check(existing['po_id']==t['po_id'] and existing['document_type']==f['kind'] and not existing['deleted_at'],'Document already in use')
-            doc=existing['id']
-        else:
-            doc=c.execute('INSERT INTO po_documents(po_id,filename,stored_name,sha256,document_type) VALUES(?,?,?,?,?)',(t['po_id'],Path(file.filename or 'file.pdf').name[:120],name,digest,f['kind'])).lastrowid
-            (DOCS/name).write_bytes(raw)
-        c.execute('UPDATE booking_file SET document=? WHERE task=?',(doc,key))
-        return doc

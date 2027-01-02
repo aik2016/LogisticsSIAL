@@ -65,6 +65,61 @@ with tempfile.TemporaryDirectory() as folder:
                 page.screenshot(path='/tmp/'+name+'.png')
             run("if(lang==='ar')toggleLang()")
             snap('home4')
+            run("go('outstanding')")
+            page.select_option('#quantities select','2020-01')
+            assert page.locator('#output tbody tr').count()==2
+            page.locator('.regions12 label',has_text='West').click()
+            assert page.locator('#output tbody tr').count()==1
+            assert '500' in page.locator('#output').inner_text()
+            with page.expect_download() as download:
+                page.click('#quantities button:text-is("Excel")')
+            import openpyxl
+            with open(download.value.path(),'rb') as book:
+                assert openpyxl.load_workbook(book).active.max_row==3
+            with page.expect_download() as pdf:
+                page.click('#quantities button:text-is("PDF")')
+            assert pdf.value.path().read_bytes().startswith(b'%PDF')
+            page.click('#quantities button:text-is("Image")')
+            assert page.locator('.hpreview img').count()==1
+            page.keyboard.press('Escape')
+            page.locator('.regions12 label',has_text='Madinah').click()
+            page.select_option('#quantities select','late')
+            assert page.locator('#output tbody tr').count()==2
+            page.select_option('#quantities select','soon')
+            assert not page.locator('#output tbody tr').count()
+            run("data.today='2020-01-02';go('outstanding')")
+            assert page.locator('#output tbody tr').count()==1
+            assert 'West' in page.locator('#output tbody').inner_text()
+            page.select_option('#quantities select','late')
+            assert 'Madinah' in page.locator('#output tbody').inner_text()
+            run("refresh()")
+            run("go('ledgerView');systemPreferences()")
+            page.click('[data-tab=stages]')
+            page.click('[data-new]')
+            page.locator('[data-field=en]').first.fill('Waiting for site')
+            page.locator('[data-field=ar]').first.fill('انتظار الموقع')
+            page.locator('[data-field=ticket]').first.check()
+            page.click('#settings5 [data-save]')
+            page.wait_for_selector('#settings5',state='detached')
+            page.locator('#ledger9 td:first-child button').first.click()
+            page.fill('.ledgerForm10 input[name=ticket]','12345')
+            page.click('.ledgerForm10 button')
+            page.wait_for_selector('#ledger9 button:has-text("Waiting for site")')
+            page.route('**/api/odoo',lambda route:route.fulfill(json={'scope':{'suffix':'E'},'rows':[dict(item='RIM-70',batch='B123',old=12345,qty=500,mfg='2026-01-01',expiry='2030-12-31',state='Change',reserved=30)],'total':500}))
+            run("drawOdoo(document.querySelector('main'),new File(['sample'],'test.xlsx'))")
+            page.wait_for_selector('.o-table th')
+            for width in (1440,1920):
+                page.set_viewport_size({'width':width,'height':900})
+                assert page.evaluate("""[6,7,8,9].every(i=>{
+                    let styles=s=>getComputedStyle(document.querySelector('.o-table '+s+':nth-child('+i+')')).textAlign;
+                    return styles('th')===styles('td')
+                })""")
+            snap('odoo12')
+            run("toggleLang()")
+            run("drawOdoo(document.querySelector('main'),new File(['sample'],'test.xlsx'))")
+            assert page.locator('.o-table th').count()==10
+            assert page.evaluate("getComputedStyle(document.querySelector('.o-table th:nth-child(6)')).textAlign===getComputedStyle(document.querySelector('.o-table td:nth-child(6)')).textAlign")
+            run("toggleLang()")
             run("go('reports')")
             snap('library4')
             from pypdf import PdfReader
@@ -101,19 +156,15 @@ with tempfile.TemporaryDirectory() as folder:
                 batch=c.execute("SELECT mfg_date,expiry_date,quantity FROM batches WHERE batch_no='262605011E'").fetchone()
                 assert tuple(batch)==('2026-05-13','2031-05-12',800)
                 assert not c.execute("SELECT 1 FROM invoices").fetchone()
-            run('dailyUpdate("2026-01-01")')
-            page.fill('#daily4 textarea[name=done]','Checked orders')
-            page.click('#daily4 .primary')
+            assert not page.locator('#checkin4,.studio-side').count()
             run('openPO(1)')
             snap('po4')
-            for k in ['orders','deliveries','inventory','overview','payments','team']:
+            for k in ['orders','deliveries','inventory','overview','payments']:
                 run("go('reports');switchReport('"+k+"')")
                 print(k,page.locator('main').inner_text()[:120])
             for k in page.locator('[data-nav]').evaluate_all('els=>els.map(e=>e.dataset.nav)'):
                 run("go('"+k+"')")
                 print(k,page.locator('main').inner_text()[:110],flush=True)
-            run("go('studio')")
-            snap('assign4')
             page.set_viewport_size({'width':390,'height':844})
             run("toggleLang();go('ledgerView')")
             snap("ar4")

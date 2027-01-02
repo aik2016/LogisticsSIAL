@@ -45,9 +45,9 @@ def notification_filter(user,prefs):
     return f"({base}) AND ({group}) IN ({','.join('?' for _ in events)})",[*args,*events]
 
 def visible(user):
-    # Administrators see all activity. Staff see their actions and assigned POs.
+    # Administrators see all activity. Staff see their own actions.
     if user['is_admin']: return '1=1', []
-    return "(n.actor_id=? OR n.po_id IN (SELECT po_id FROM tasks WHERE assigned_to=?))", [user['id'], user['username']]
+    return "n.actor_id=?", [user["id"]]
 
 
 @app.get('/api/notifications')

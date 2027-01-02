@@ -60,6 +60,12 @@ function shortageGrid(period='',mode=policy().shortageMode,needs=stockNeeds()){
   cumulative?loc('Closing gap','النقص النهائي'):loc('Total shortage','إجمالي النقص')];
  return [heads,...values,[loc('Total','الإجمالي'),...heads.slice(1).map((_,i)=>values.reduce((n,r)=>n+r[i+1],0))]]
 }
+function visibleShortages(full){
+ const items=full.slice(1,-1).filter(r=>r.at(-1)>0);
+ const keep=(_,i)=>i<3||i===full[0].length-1||items.some(r=>r[i]>0);
+ const sums=full[0].map((x,i)=>i?items.reduce((n,r)=>n+r[i],0):full.at(-1)[0]);
+ return [full[0],...items,sums].map(r=>r.filter(keep))
+}
 function belowMinimum(){
  const available=new Map();
  for(const b of data.batches||[]){
@@ -116,11 +122,12 @@ function drawShortages(main){
  function paint(){
   const cumulative=mode==='cumulative',periodKey=period.value;
   host.querySelectorAll('[data-mode]').forEach(b=>b.setAttribute('aria-pressed',String(mode===b.dataset.mode)));
-  const grid=shortageGrid(periodKey,mode,needs);
+  const full=shortageGrid(periodKey,mode,needs);
+  const grid=visibleShortages(full);
   const periodText=(cumulative&&periodKey?loc('Through ','حتى '):'')+period.selectedOptions[0].textContent;
   const selected=needs.filter(x=>inStockWindow(x.month,periodKey,cumulative));
   const reserved=selected.reduce((n,x)=>n+x.reserved,0);
-  const [_,left,covered]=grid.at(-1);
+  const [_,left,covered]=full.at(-1);
   const pending=new Set(data.pos.filter(p=>p.is_pending).map(p=>p.id));
   const demand=data.lines.filter(l=>pending.has(l.po_id)&&l.outstanding_qty);
   const issues=[];
@@ -139,8 +146,7 @@ function drawShortages(main){
   const explanation=cumulative
    ?loc('Each month includes earlier shortages. Use the closing gap for purchasing.','يشمل كل شهر نقص الأشهر السابقة. استخدم النقص النهائي لتخطيط الشراء.')
    :loc('Each month shows only its additional shortage. The total adds those amounts once.','يعرض كل شهر النقص الإضافي فقط ويُجمع مرة واحدة في الإجمالي.');
-  host.querySelector('.gap-balance').innerHTML=`<div><span>${esc(grid[0].at(-1))}</span><strong>${fmt(closing)} <small>${loc('pcs','قطعة')}</small></strong></div>
-    <p>${esc(explanation)}<br>${loc('Free stock is allocated to the earliest due dates first.','يُخصّص المخزون المتاح حسب أقدم موعد استحقاق أولاً.')}</p>`;
+  host.querySelector('.gap-balance').innerHTML='<p>'+esc(explanation)+'</p>';
   host.querySelector('.gap-balance').insertAdjacentHTML('beforeend','<div class="align11">'+
     [[loc('Workbook left','المتبقي'),left],[loc('Reserved','محجوز'),reserved],[loc('Free stock applied','المتاح المخصص'),covered-reserved],[loc('Shortage','النقص'),closing]].map(([k,v])=>'<span>'+k+'<b>'+fmt(v)+'</b></span>').join('')+'</div>');
   if(issues.length)host.querySelector('.gap-balance').insertAdjacentHTML('beforeend','<details class="warn11"><summary>'+loc('Review before reporting','راجع قبل التصدير')+'</summary>'+esc(issues.join(' · '))+'</details>');
@@ -205,25 +211,6 @@ function gridImages(title,grid,summary=true){
  }
  return pages
 }
-async function dailyUpdate(day=''){
- if(!policy().daily)return;
- const session=user;
- try{
-  const r=await api('daily?'+(day?'day='+day:''));if(user!==session)return;
-  const me=r.people.find(p=>p.username===user.username)||{};
-  const d=workspaceDialog(loc('Daily update','التحديث اليومي'),`<input type="date" value="${r.day}" max="${r.today}" onchange="dailyUpdate(this.value)">
-  ${r.required?`<form id="daily4" class="form one">${[['done','What did you accomplish?','ماذا أنجزت؟'],['blockers','Problems','المشكلات'],['plans','Next steps','الخطوات القادمة']].map(([key,en,ar])=>`<label>${loc(en,ar)}<textarea name="${key}" ${key==='done'?'required maxlength="1200"':'maxlength="800"'}>${esc(me[key]||'')}</textarea></label>`).join('')}<button class="primary">${tr('save')}</button></form>
-  ${isOwner()?'<h3>'+loc('Team updates','تحديثات الفريق')+' · '+r.people.filter(x=>x.done).length+' / '+r.people.length+'</h3>'+r.people.map(x=>'<details><summary>'+esc(x.username)+' · '+(x.done?loc('Submitted','تم الإرسال'):x.overdue?loc('Overdue','متأخر'):loc('Pending','معلق'))+'</summary><p>'+[x.done,x.blockers,x.plans].filter(Boolean).map(esc).join('<br>')+'</p></details>').join(''):''}`:loc('Non-working day','يوم عطلة')}`);
-  const form=d.querySelector('form');
-  if(form)form.onsubmit=async e=>{e.preventDefault();try{await api('daily','POST',{day:r.day,...Object.fromEntries(new FormData(form))});d.close();updateReminder();toast(loc('Update saved','تم حفظ التحديث'))}catch(err){toast(err.message)}}
- }catch(err){toast(err.message)}
-}
-async function updateReminder(){
- const button=document.querySelector('#checkin4');if(!button)return;
- try{const r=await api('daily');button.classList.toggle('due4',r.required&&!r.people.find(x=>x.username===user?.username)?.done);
- button.textContent=button.classList.contains('due4')?(r.pastDeadline?loc('Daily update overdue','تأخر التحديث اليومي'):loc('Daily update by ','التحديث اليومي قبل ')+r.deadline):loc('Daily update','التحديث اليومي')
- }catch{}
-}
 function flagOrders(root){
  if(!data?.pos||!user||!root.querySelectorAll)return;
  const active=can('issue_edit')?problemData.problems.filter(x=>x.status!=='resolved'):[];
@@ -255,7 +242,6 @@ shell=function(...args){
  const main=document.querySelector('main.main');if(!main||!user)return;
  const header=main.querySelector('.page-title');
  applyWorkspacePolicy();
- if(policy().daily)header?.insertAdjacentHTML('beforeend','<button class="secondary" id="checkin4" onclick="dailyUpdate()">'+loc('Daily update','التحديث اليومي')+'</button>');updateReminder();
  if(view==='inventory')inventoryLayout(main);
  flagOrders(main)
 };

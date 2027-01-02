@@ -161,7 +161,6 @@ reportView=function(){
     ['overview','chart-column','Demand','الطلب','Items and regions','الأصناف والمناطق'],
     ['inventory','warehouse','Inventory','المخزون','Stock by item and batch','المخزون حسب الصنف والدفعة'],
     ['payments','wallet','Payments','المدفوعات','Invoices and collections','الفواتير والتحصيل'],
-    ['team','users','Performance','الأداء','Daily operations','العمليات اليومية']
   ];
   return shell('<div class="library4">'+entries.filter(([k])=>k!=='weekly'||policy().weekly).filter(([k])=>!['weekly','payments'].includes(k)||can('accounting_edit')).map(([k,icon,en,ar,desc,description])=>`<button onclick="switchReport('${k}')"><i data-lucide="${icon}"></i><strong>${loc(en,ar)}</strong><span>${loc(desc,description)}</span></button>`).join('')+'</div>',tr('reports'))
  }
@@ -169,7 +168,7 @@ reportView=function(){
  const tools=document.querySelector('.report-tools');
  if(!tools)return;
  const main=tools.closest('main'),received=tools.previousElementSibling;
- const entries=[['outstanding',loc('Outstanding','المتبقي')],['overview',loc('Overview','نظرة عامة')],['deliveries',loc('Deliveries','التسليم')],...(policy().weekly&&can('accounting_edit')?[['weekly',loc('Weekly','الأسبوعي')]]:[]),['orders',loc('Orders','الأوامر')],['inventory',tr('inventory')],['payments',loc('Payments','المدفوعات')],['team',loc('Performance','الأداء')]];
+ const entries=[['outstanding',loc('Outstanding','المتبقي')],['overview',loc('Overview','نظرة عامة')],['deliveries',loc('Deliveries','التسليم')],...(policy().weekly&&can('accounting_edit')?[['weekly',loc('Weekly','الأسبوعي')]]:[]),['orders',loc('Orders','الأوامر')],['inventory',tr('inventory')],['payments',loc('Payments','المدفوعات')]];
  main.querySelector('.page-title').insertAdjacentHTML('afterend',tabs([['library',loc('All reports','كل التقارير')],...entries.filter(([k])=>k===reportSection)],reportSection,'switchReport'));
  for(const el of main.children){
   if(el.matches('.page-title,.workspace-tabs,.op-nav'))continue;

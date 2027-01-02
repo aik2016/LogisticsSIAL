@@ -43,10 +43,7 @@ function weekModel(r,t=loc,number=fmt){
 const releaseShell=shell;
 shell=function(content,...args){
  if(view==='inventory')content=releasePanel(loc('Physical stock','الرصيد الفعلي'),stockLink()+(canOdoo()?`<label class="button primary">${loc('Compare Odoo','مقارنة أودو')}<input type="file" hidden accept=".xlsx" onchange="compareOdoo(this)"></label>`:''),'<div id="s-compare"></div>')+content;
- const work=['studio','tasks'].includes(view)&&user?.role!=='warehouse';
- if(work)content='<div id="s-work"></div>'+content;
  releaseShell(content,...args);
- if(work)loadWork();
 };
 const reviewOtherFile=showUploadReview;
 showUploadReview=function(){
@@ -111,6 +108,7 @@ async function drawOdoo(host,file,review){
  h.querySelectorAll('tbody tr').forEach((tr,j)=>{
  const x=shown[j];tr.className=x.group;
  if(x.ok)box(tr.cells[0],selected.has(x.i),on=>select(x,on),x.values.slice(0,2).join(' '));
+ tr.cells[7].className=x.values[6]<0?'loss12':x.values[6]>0?'gain12':'';
  if(x.values[6]>0)tr.cells[7].textContent='+'+fmt(x.values[6]);
  });
  count()
@@ -129,46 +127,6 @@ async function drawOdoo(host,file,review){
  await refresh();toast(loc('Updated batches','الدفعات المحدثة')+' · '+n)
  }catch(e){$('[role=alert]').textContent=e.message;count()}
  };
- }catch(e){h.textContent=e.message}
-}
-async function loadWork(){
- const h=document.querySelector('#s-work');if(!h)return;
- const kinds={'ASN':'إشعار الشحن','Invoice':'فاتورة','Final invoice':'فاتورة نهائية','RCV':'استلام','MRR':'تقرير استلام المواد'};
- try{
- const {tasks,grs}=await api('work-files');
- const people=users.filter(u=>u.active&&u.role!=='warehouse');
- const form=user.is_admin?`<form class="s-tools">
- <label>${loc('Requested PDF','المستند المطلوب')}<select name="kind">${choices(Object.keys(kinds).map(k=>[k,loc(k,kinds[k])]))}</select></label>
- <label>${tr('po')}<input type="search" required name="po" list="s-orders" placeholder="${loc('PO number','رقم الأمر')}"><datalist id="s-orders"></datalist></label>
- <label hidden>GR<select name="source"></select></label>
- <label>${tr('assignTo')}<select name="assignee" required>${choices([['',loc('Select user','اختر المستخدم')],...people.map(x=>[x.username,x.username])])}</select></label>
- <button class="primary">${loc('Assign','تكليف')}</button></form>`:'';
- const file=(id,title)=>id?`<a class="button secondary" href="/api/documents/${id}">${title}</a>`:'';
- h.innerHTML=releasePanel(loc('Document requests','طلبات المستندات'),'',form+tasks.map(t=>`<div class="s-job"><strong>${esc(t.number)}</strong><span>${loc(t.kind,kinds[t.kind])}</span><span>${esc(t.username)}</span><div class="s-tools">${file(t.source,'GR')}${file(t.output,'PDF')||(t.assignee===user.id?`<label class="button primary">${loc('Attach PDF','إرفاق ملف')}<input hidden type="file" accept=".pdf" data-task="${t.id}"></label>`:loc('Awaiting file','بانتظار الملف'))}</div></div>`).join(''));
- const f=h.querySelector('form');
- if(f){
- const {kind,po,source,assignee}=f.elements;
- const find=()=>data.pos.find(p=>p.number===po.value.trim());
- const update=()=>{
- const final=kind.value==='Final invoice';
- source.closest('label').hidden=!final;source.required=final;
- source.innerHTML=choices([['',loc('Select GR','اختر الإشعار')],...grs.filter(g=>g.po_id===find()?.id).map(g=>[g.id,g.gr||g.filename])]);
- };
- kind.onchange=()=>{
- f.querySelector('datalist').innerHTML=data.pos.filter(p=>kind.value!=='Final invoice'||grs.some(g=>g.po_id===p.id)).map(p=>'<option value="'+esc(p.number)+'"></option>').join('');
- update()
- };
- po.oninput=update;kind.onchange();
- f.onsubmit=async e=>{
- e.preventDefault();
- if(!find())return toast(loc('Select a valid PO','اختر أمر شراء صحيح'));
- try{await api('work-files','POST',{po:find().id,assignee:assignee.value,kind:kind.value,source:kind.value==='Final invoice'?+source.value:null});loadWork()}catch(e){toast(e.message)}
- }
- }
- for(const input of h.querySelectorAll('[data-task]'))input.onchange=async()=>{
- const fd=new FormData();fd.append('file',input.files[0]);
- try{await api('work-files/'+input.dataset.task,'POST',fd);await refresh()}catch(e){toast(e.message)}
- }
  }catch(e){h.textContent=e.message}
 }
 
@@ -195,12 +153,4 @@ function mergeList(input){
  if(index%2)files.splice(i,1);else [files[i-1],files[i]]=[files[i],files[i-1]];
  const dt=new DataTransfer();files.forEach(f=>dt.items.add(f));input.files=dt.files;mergeList(input)
  })
-}
-async function attachBooking(input,id){
- const body=new FormData();body.append('file',input.files[0]);
- try{
- const doc=await api('shipment-booking/'+id+'/attachment','POST',body);
- document.querySelector('form[oninput="describeBooking(this)"] .primary').disabled=false;
- input.closest('label').outerHTML=`<a class="button secondary" href="/api/documents/${doc}">${tr('download')}</a>`
- }catch(e){input.value='';toast(e.message)}
 }

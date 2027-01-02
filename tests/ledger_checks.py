@@ -45,3 +45,9 @@ with tempfile.TemporaryDirectory() as folder:
     change('returned',2,qty=40,batch=1,reason='Damaged box')
     blocked('returned',2,qty=50,batch=1,reason='Duplicate')
     balance(2960,0,260)
+    import shipment_workflow as sw
+    order=sw.RegionalOrder(po_id=1,shipment_date='2028-04-01',lines=[dict(po_line_id=1,batch_id=1,quantity=100)])
+    sw.regional_booking(sw.RegionalBooking(region='Riyadh',orders=[order]),request)
+    balance(2960,100,260)
+    with app.db() as c:
+        assert c.execute('SELECT COUNT(*) FROM tasks').fetchone()[0]==0

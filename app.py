@@ -277,15 +277,8 @@ class Issue(BaseModel):
     ticket_no: str = ''
 
 
-class Task(BaseModel):
-    title: str
-    assigned_to: str
-    po_id: int | None = None
-    due_date: str = ''
-    details: str = ''
 
-
-RELEASE='20270102-sial.11'
+RELEASE='20270102-sial.12'
 
 @app.get('/release')
 def release():
@@ -431,12 +424,15 @@ def dashboard_data():
         for line in due_lines:
             po=status_by_id[line['po_id']]
             po['delivered_qty']=max(0,(po['delivered_qty'] or 0)-returns.get(line['id'],0))
+        labels={}
+        for entry in rows(c,'SELECT * FROM workbook_labels'):
+            labels.setdefault(entry['line'],{})[entry['invoice']]=entry
         return {'today':today.isoformat(),'pos':pos,'stock':stock,'batches':batch_rows, 'invoices':invoices,
-                'issues':rows(c,'SELECT * FROM issues ORDER BY id DESC'), 'tasks':rows(c,'SELECT * FROM tasks ORDER BY id DESC'),
+                'issues':rows(c,'SELECT * FROM issues ORDER BY id DESC'), 'tasks':[],
                 'shipment_history':rows(c,"""SELECT e.po_id,e.status,e.reason,e.created_at,COALESCE(u.username,'') actor
                     FROM po_status_events e LEFT JOIN users u ON u.id=e.user_id
                     WHERE e.status IN ('booked','with_warehouse','returned_to_accountant','dispatched','due_rescheduled') ORDER BY e.id DESC"""),
-                 'lines':[dict(line,returned_qty=returns.get(line['id'],0),reservation_issue=line['id'] in unsafe,shipments=shipments.get(line['id'],[]),outstanding_qty=remaining.get(line['id']),received_qty=net_delivered[line['id']]) for line in rows(c,"""SELECT l.*,p.number po_number,i.pcs_per_box,i.boxes_per_pallet,COALESCE(r.qty,0) reserved_qty
+                 'lines':[dict(line,labels=labels.get(line['id'],{}),returned_qty=returns.get(line['id'],0),reservation_issue=line['id'] in unsafe,shipments=shipments.get(line['id'],[]),outstanding_qty=remaining.get(line['id']),received_qty=net_delivered[line['id']]) for line in rows(c,"""SELECT l.*,p.number po_number,i.pcs_per_box,i.boxes_per_pallet,COALESCE(r.qty,0) reserved_qty
                     FROM po_lines l JOIN pos p ON p.id=l.po_id JOIN items i ON i.code=l.item_code
                     LEFT JOIN (SELECT il.po_line_id,SUM(il.quantity) qty FROM invoice_lines il
                     JOIN invoices v ON v.id=il.invoice_id WHERE v.status IN ('booked','dispatched')
@@ -467,7 +463,7 @@ def dashboard(request:Request):
     if not user['is_admin']:data['shipment_history']=[]
     if user['is_admin'] or 'reports_view' in user['permissions'].split(','): return data
     perms=set(user['permissions'].split(','))
-    if not perms & {'pos_view','pos_edit','invoice_edit','issue_edit','task_edit','accounting_edit'}:
+    if not perms & {'pos_view','pos_edit','invoice_edit','issue_edit','accounting_edit'}:
         assigned={t['po_id'] for t in data['tasks'] if t['assigned_to']==user['username'] and t['po_id'] is not None}
         data['pos']=[p for p in data['pos'] if p['id'] in assigned]
         numbers={p['number'] for p in data['pos']}
@@ -666,22 +662,6 @@ def add_issue(v:Issue,request:Request):
     return {'id':iid}
 
 
-@app.post('/api/tasks')
-def add_task(v:Task):
-    with db() as c: tid=c.execute('INSERT INTO tasks(title,assigned_to,po_id,due_date,details) VALUES(?,?,?,?,?)',tuple(v.model_dump().values())).lastrowid
-    return {'id':tid}
-
-
-@app.patch('/api/tasks/{task_id}')
-async def task_status(task_id:int,request:Request):
-    v=await request.json()
-    if v.get('status') not in ('open','in_progress','done'): missing('Invalid status')
-    with db() as c:
-        task=c.execute('SELECT task_type FROM tasks WHERE id=?',(task_id,)).fetchone()
-        if task and task['task_type']=='asn_booking':missing('Use the ASN submission and review workflow')
-        c.execute('UPDATE tasks SET status=? WHERE id=?',(v['status'],task_id))
-    return {'ok':True}
-
 
 @app.get('/api/reports')
 def reports():
@@ -702,7 +682,7 @@ def reports():
                 'by_region':rows(c,'SELECT region,COUNT(*) po_count,SUM(value) value FROM pos GROUP BY region'),
                 'by_item':rows(c,'SELECT item_code,SUM(quantity) quantity FROM po_lines GROUP BY item_code'),
                 'invoice_status':rows(c,'SELECT status,COUNT(*) count,SUM(value) value FROM invoices GROUP BY status'),
-                'tasks':rows(c,'SELECT assigned_to,status,COUNT(*) count FROM tasks GROUP BY assigned_to,status'),
+                'tasks':[],
                 'dispatched_by_month':rows(c,"SELECT substr(COALESCE(dispatched_at,''),1,7) month,il.batch_id,b.item_code,b.batch_no,SUM(il.quantity) quantity FROM invoices i JOIN invoice_lines il ON il.invoice_id=i.id JOIN batches b ON b.id=il.batch_id WHERE i.dispatched_at IS NOT NULL GROUP BY month,il.batch_id,b.item_code ORDER BY month DESC")}
 
 
@@ -743,9 +723,15 @@ import release_ops
 import team_log
 
 with db() as c:
+    c.execute("""CREATE TABLE IF NOT EXISTS workbook_labels(
+        line INTEGER REFERENCES po_lines(id) ON DELETE CASCADE, invoice INTEGER, stage TEXT, label TEXT, detail TEXT,
+        PRIMARY KEY(line,invoice))""")
     c.execute("CREATE TABLE IF NOT EXISTS ledger_markers(invoice INTEGER PRIMARY KEY REFERENCES invoices(id),mp TEXT DEFAULT '',mrr TEXT DEFAULT '',reason TEXT DEFAULT '')")
 
 class LedgerChange(BaseModel):
+    stage:str=''
+    ticket:str=Field(default='',max_length=80)
+    follow:str=''
     expected:int=0
     amounts:dict[str,int]={}
     reason:str=Field(default='',max_length=500)
@@ -776,10 +762,33 @@ def edit_ledger(po_id:int,v:LedgerChange,request:Request):
             raise HTTPException(409,'Shipment changed. Refresh the order.')
         if not iid and c.execute("SELECT 1 FROM invoices WHERE po_id=? AND status IN ('booked','dispatched')",(po_id,)).fetchone():
             missing('Select the existing booking first')
-        if v.operation in ('cancelled','returned','cancel_line','gr_issued','mrr_returned','mrr_received','mrr_pending','mp_delivered') or (iid and v.operation=='delivered'):
+        config=system_settings.settings(c)
+        choice=v.stage or v.operation
+        option=next((o for o in config['stages'] if o['key']==choice),None)
+        clearing=choice==v.operation=='clear_label'
+        if clearing:option=dict(active=True,scope='',reason=False,ticket=False,follow=False,en='Cleared custom status')
+        if not option or not clearing and (choice if choice in system_settings.BASE else option['action'])!=v.operation:
+            missing('Unknown status')
+        if v.operation!='asn':
+            if not option['active'] or not po['number'].startswith(option['scope']):missing('Status unavailable')
+            if option['reason'] and not v.reason.strip():missing('Enter a reason')
+            if option['ticket'] and not v.ticket.strip():missing('Enter a ticket')
+            if option['follow']:
+                try:date.fromisoformat(v.follow)
+                except ValueError:missing('Enter the follow-up date')
+        extra=' · '.join(x for x in (v.reason.strip(),v.ticket.strip(),v.follow) if x)
+        if clearing:
+            if not v.confirmed or not c.execute('DELETE FROM workbook_labels WHERE invoice=? AND line=? AND line IN (SELECT id FROM po_lines WHERE po_id=?)',(iid,v.line_id,po_id)).rowcount:missing('Status changed. Refresh the order.')
+            note=''
+        elif v.operation=='note':
+            if not v.confirmed or not c.execute('SELECT 1 FROM po_lines WHERE id=? AND po_id=?',(v.line_id,po_id)).fetchone():missing('Select a PO line')
+            if iid and not c.execute('SELECT 1 FROM invoice_lines WHERE invoice_id=? AND po_line_id=?',(iid,v.line_id)).fetchone():missing('Check invoice line')
+            c.execute('INSERT OR REPLACE INTO workbook_labels VALUES(?,?,?,?,?)',(v.line_id,iid,choice,option['en'],extra))
+            note=option['en']
+        elif v.operation in ('cancelled','returned','cancel_line','gr_issued','mrr_returned','mrr_received','mrr_pending','mp_delivered') or (iid and v.operation=='delivered'):
             from ledger_actions import act
             v.actor=request.state.user['username']
-            note=act(c,v,po,row)
+            iid,note=act(c,v,po,row)
         elif v.operation=='asn':
             if iid and row['status'] not in ('booked','dispatched'):missing('Shipment already closed')
             number=v.number.strip()
@@ -790,7 +799,6 @@ def edit_ledger(po_id:int,v:LedgerChange,request:Request):
             if iid:
                 if c.execute("SELECT 1 FROM invoice_lines l JOIN batches b ON b.id=l.batch_id WHERE l.invoice_id=? AND b.expiry_date<?",(iid,day)).fetchone():missing('Batch expires before delivery')
                 c.execute('UPDATE invoices SET asn_number=?,asn_date=? WHERE id=?',(number,day,iid))
-                c.execute('UPDATE tasks SET planned_delivery_date=?,asn_date=?,asn_number=? WHERE shipment_invoice_id=?',(day,day,number,iid))
             if not iid or po['asn_number']==row['asn_number'] or not po['asn_number']:
                 c.execute('UPDATE pos SET asn_number=?,asn_date=? WHERE id=?',(number,day,po_id))
             note=f"ASN {row['asn_number']} {row['asn_date']} → {number} {day}"
@@ -807,6 +815,13 @@ def edit_ledger(po_id:int,v:LedgerChange,request:Request):
             if v.operation=='uploaded' and row['status']!='gr_issued':missing('Verify the goods receipt in Upload Center before marking this invoice uploaded.')
             if v.operation!='booked':transition_invoice(c,iid,Status(status=v.operation,confirmed=True))
             note=f"Invoice {iid} → {v.operation}"
+        if v.operation not in ('note','clear_label'):
+            if v.invoice_id:c.execute('DELETE FROM workbook_labels WHERE invoice=?',(v.invoice_id,))
+            if v.line_id:c.execute('DELETE FROM workbook_labels WHERE line=? AND invoice=0',(v.line_id,))
+            if choice.startswith('custom_'):
+                for item in rows(c,'SELECT DISTINCT po_line_id FROM invoice_lines WHERE invoice_id=?',(iid,)):
+                    c.execute('INSERT OR REPLACE INTO workbook_labels VALUES(?,?,?,?,?)',(item['po_line_id'],iid,choice,option['en'],extra))
+        note=' · '.join(filter(None,(option['en'],note,extra)))
         c.execute('INSERT INTO audit(user_id,action,target) VALUES(?,?,?)',(request.state.user['id'],'Ledger update',po['number']+' '+note))
         c.execute('INSERT INTO po_status_events(po_id,status,reason,user_id) VALUES(?,?,?,?)',(po_id,v.operation,note,request.state.user['id']))
     return {'saved':True}

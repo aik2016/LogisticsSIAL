@@ -19,7 +19,7 @@ const data = {
 const inventory = new Function('policy', 'data', 'tr', 'loc',
   src.slice(0, src.indexOf('function inventoryLayout')) +
   src.slice(src.indexOf('function shortageImages'), src.indexOf('function gridImages')) +
-  'function gridImages(title,grid){return [grid]} return {shortageGrid,stockNeeds,belowMinimum,shortageImages}'
+  'function gridImages(title,grid){return [grid]} return {visibleShortages,shortageGrid,stockNeeds,belowMinimum,shortageImages}'
 )(()=>settings, data, k=>k, en=>en);
 const {shortageGrid,stockNeeds,belowMinimum,shortageImages}=inventory;
 assert.deepEqual(stockNeeds().map(x=>x.gap),[1000,2000]);
@@ -52,3 +52,5 @@ data.lines.push({po_id:1,item_code:'HELD',reserved_qty:400,outstanding_qty:400,d
                 {po_id:1,item_code:'FREE',outstanding_qty:50,due_date:'2027-01-21'});
 data.batches.push({item_code:'FREE',free_quantity:50,expiry_date:'2028-01-01'});
 assert.deepEqual(shortageGrid('','monthly').filter(r=>['HELD','FREE'].includes(r[0])).map(r=>r.slice(0,3)).sort(),[['FREE',50,50],['HELD',400,400]]);
+assert.deepEqual(inventory.visibleShortages([['Item','Need','Covered','Jan','Feb','Gap'],['A',10,5,0,5,5],['B',15,15,0,0,0],['Total',25,20,0,5,5]]),
+ [['Item','Need','Covered','Feb','Gap'],['A',10,5,5,5],['Total',10,5,5,5]]);

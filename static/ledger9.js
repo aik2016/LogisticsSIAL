@@ -29,6 +29,10 @@ const ledger9=(()=>{
  only.onchange=()=>{state.only=only.checked;update()};
  const actions=document.createElement('div');actions.className='work11';el.querySelector('.totals9').after(actions);
  search.value=state.term;from.value=state.from;to.value=state.to;
+ const stages=policy().stages||[];
+ const config=k=>stages.find(x=>x.key===k);
+ const name=x=>x&&t(x.en,x.ar);
+ const action=k=>k.startsWith('custom_')?config(k).action:k;
  const val=v=>esc(String(v??''));
  function update(){
    const index=tabs.indexOf(state.tab),done=index===8,up=index===9;
@@ -59,12 +63,15 @@ const ledger9=(()=>{
        const mp={mp_delivered:'MP delivered',mrr_pending:'MRR pending',mrr_received:'MRR received',mrr_returned:'MRR returned'};
        const marker=invoice?.marker||{};
        const partial=p.remaining_qty>0&&(l.received_qty||p.delivered_qty);
-       const stage=up?t('Invoiced up','تم الرفع'):done?(invoice?.status==='gr_issued'?t('GR issued','صدر الاستلام'):partial?'':t('Delivered','تم التسليم')):group.some(i=>i.status==='dispatched')?t('Dispatched','تم الشحن'):asn&&manual?t('ASN created','تم إنشاء الشحنة'):group.length?t('Booked','محجوز'):p.status==='dispatch_cancelled'?t('Dispatch cancelled','ألغي الشحن'):l.returned_qty?t('Returned','مرتجع'):partial?'':t('Pending','معلق');
-       const status=[partial?t('Partial','جزئي'):'',stage,mp[marker.mp],mp[marker.mrr]].filter(Boolean).join(' · ');
+       const key=up?'uploaded':done?(invoice?.status==='gr_issued'?'gr_issued':partial?'':'delivered'):group.some(i=>i.status==='dispatched')?'dispatched':asn&&manual?'asn':group.length?'booked':p.status==='dispatch_cancelled'?'cancelled':l.returned_qty?'returned':partial?'':'pending';
+       const labels=group.length?group.map(i=>l.labels?.[i.id]).filter(Boolean):[l.labels?.[0]].filter(Boolean);
+       const keys=[partial?'partial':'',key,marker.mp,marker.mrr].filter(Boolean);
+       const status=[...keys.map(k=>name(config(k))||mp[k]||k),...labels.map(x=>name(config(x.stage))||x.label)].join(' · ');
+       const tint=config(labels.at(-1)?.stage||keys.at(-1))?.color;
        const quantity=invoice?invoice.line_qty[l.id]:done||up?l.received_qty:l.quantity;
        const days=(Date.parse(l.due_date)-Date.parse(data.today))/86400000;
        const shade=done||up||!Number.isFinite(days)?'':days<0?'late':days<=7?'soon':days<=14?'near':'later';
-       result.push({p,l,quantity,dateKey,shade,group,note,cells:[status,ref,done||up?(note?.remarks||invoice?.marker?.reason||''):manual?date(p.asn_date):[...new Set(group.map(i=>date(i.asn_date)))].join(' · '),done||up?(note?.ticket||''):asn,p.number,l.item_code,fmt(quantity),fmt(l.outstanding_qty),date(l.due_date),address]})
+       result.push({p,l,tint,detail:labels.map(x=>x.detail).join(" · "),quantity,dateKey,shade,group,note,cells:[status,ref,done||up?(note?.remarks||invoice?.marker?.reason||''):manual?date(p.asn_date):[...new Set(group.map(i=>date(i.asn_date)))].join(' · '),done||up?(note?.ticket||''):asn,p.number,l.item_code,fmt(quantity),fmt(l.outstanding_qty),date(l.due_date),address]})
      }
    }
    result.sort((a,b)=>(done||up?-1:1)*String(a.dateKey||'').localeCompare(String(b.dateKey||''))||a.p.number.localeCompare(b.p.number));
@@ -78,14 +85,11 @@ const ledger9=(()=>{
    if(can('inventory_view')||user.is_admin)tool(t('Shortages','النقص'),openShortages);
    if(!done&&!up){
      if(can('invoice_edit'))tool(t('Book by region','الحجز بالمنطقة'),()=>bookRegion(regions[index]));
-     if(user.is_admin)tool(t('Assign POs','إسناد الأوامر'),()=>{
-       const ids=[...new Set(result.map(r=>r.p.id))];
-       const d=workspaceDialog(t('Assign POs','إسناد الأوامر'),'<form class="form one">'+select('to',tr('assignTo'),choices([['',t('Choose user','اختر المستخدم')],...users.filter(u=>u.active&&u.role!=='warehouse').map(u=>[u.username,u.username])]))+'<div style="max-height:45vh;overflow:auto">'+ids.map(id=>'<label data-po="'+id+'"><input type="checkbox" class="region-pick"> '+val(orders.get(id).number)+'</label>').join('')+'</div><button class="primary">'+t('Assign selected','إسناد المحدد')+'</button></form>');
-       d.querySelector('form').onsubmit=async e=>{e.preventDefault();const f=e.target;if(!f.to.value||!f.querySelector(':checked.region-pick'))return;await assignRegional(f);d.close()}
-     });
    }
    for(const [index,r] of result.entries()){
      const row=sheet.querySelector('tbody').rows[index];
+     if(r.tint)row.cells[0].style.setProperty('--stage12',r.tint);
+     row.cells[0].title=r.detail;
      if(r.note&&r.note.status!=='resolved')row.classList.add('issue11');
      if(!done&&!up)row.cells[7].title=t('Booked','محجوز')+' '+fmt(r.l.reserved_qty)+' · '+t('To book','للحجز')+' '+fmt(Math.max(0,r.l.outstanding_qty-r.l.reserved_qty))
    }
@@ -156,13 +160,21 @@ const ledger9=(()=>{
          if(inv)add('cancelled',inv.status==='dispatched'?'Dispatch cancelled':'Cancel booking','إلغاء الحجز أو الشحن');
          else if(user.is_admin)add('cancel_line','Cancel outstanding quantity','إلغاء كمية متبقية')
        }
+       const possible=new Map(choices);
+       choices.length=0;
+       for(const x of stages){
+         const op=action(x.key);
+         if(!x.active||!p.number.startsWith(x.scope)||(!possible.has(op)&&op!=='note'))continue;
+         choices.push([x.key,name(x)+(op!==x.key&&op!=='note'?' · '+possible.get(op):'')])
+       }
+       if(l.labels?.[inv?.id||0])choices.push(['clear_label',t('Clear custom status','مسح الحالة المخصصة')]);
        if(!choices.length)return;
        const dialog=workspaceDialog('PO '+p.number+' · '+(inv?.reference_number||inv?.number||l.item_code),
-        '<form class="form one ledgerForm10"><label>'+t('Change status','تغيير الحالة')+'<select name="stage">'+choices.map(([k,name])=>'<option value="'+k+'">'+name+'</option>').join('')+'</select></label><div class="fields11"></div><p role="alert"></p><button class="primary">'+t('Confirm','تأكيد')+'</button></form>');
+        '<form class="form one ledgerForm10"><label>'+t('Change status','تغيير الحالة')+'<select name="stage">'+choices.map(([k,name])=>'<option value="'+k+'">'+val(name)+'</option>').join('')+'</select></label><div class="fields11"></div><p role="alert"></p><button class="primary">'+t('Confirm','تأكيد')+'</button></form>');
        const f=dialog.querySelector('form'),msg=f.querySelector('[role=alert]'),btn=f.querySelector('button'),box=f.querySelector('.fields11');
        const qty=(name,max)=>'<input type="number" name="'+name+'" min="'+(name==='qty'?1:0)+'" max="'+max+'" required placeholder="0 – '+max+'">';
        f.stage.onchange=()=>{
-         const op=f.stage.value;
+         const opt=config(f.stage.value)||{},op=action(f.stage.value);
          msg.textContent='';btn.disabled=false;
          let html='';
          if(op==='asn'){dialog.close();edit(2,inv);return}
@@ -173,14 +185,16 @@ const ledger9=(()=>{
            for(const x of inv.lots)if(x.available)lots.set(x.batch_id,[x.item_code+' · '+x.batch_no,(lots.get(x.batch_id)?.[1]||0)+x.available]);
            html='<label>'+t('Return batch','التشغيلة')+'<select name="batch" required>'+[...lots].map(([id,[name,n]])=>'<option value="'+id+'">'+val(name)+' · '+fmt(n)+'</option>').join('')+'</select></label>'+qty('qty',inv.quantity)
          }else if(op==='cancel_line')html=qty('qty',l.outstanding_qty);
-         else if(!inv){
+         else if(!inv&&!['note','clear_label'].includes(op)){
            html='<label>'+t('Invoice number','رقم الفاتورة')+'<input required name="ref"></label><label>'+t('Batch · available','التشغيلة · المتاح')+'<select required name="lot"><option value="">'+t('Choose batch','اختر التشغيلة')+'</option>'+batch.map(b=>'<option value="'+b.id+'">'+val(b.batch_no)+' · '+fmt(b.free_quantity)+'</option>').join('')+'</select></label><label>'+t('Quantity','الكمية')+' / '+fmt(l.outstanding_qty)+qty('qty',l.outstanding_qty)+'</label><output></output>';
            if(!batch.length){msg.textContent=t('Check available batches in Inventory','راجع المخزون');btn.disabled=true}
          }
-         if(['returned','mrr_returned','cancelled','cancel_line'].includes(op))html+='<label>'+t('Reason','السبب')+'<input name="reason" required maxlength="500"></label>';
+         if(opt.reason||['returned','mrr_returned','cancelled','cancel_line'].includes(op))html+='<label>'+t('Reason','السبب')+'<input name="reason" required maxlength="500"></label>';
          if(op==='delivered')msg.textContent=t('Enter actual quantities. Delivery deducts stock.','أدخل الكمية الفعلية. سيتم خصم المخزون.');
          if(op==='cancelled')msg.textContent=t('Releases the entire shipment reservation. The PO stays open.','يتم تحرير كامل الحجز ويبقى الأمر مفتوحاً.');
          if(op==='gr_issued')msg.textContent=t('Requires a matching uploaded GR.','يتطلب مستند استلام مطابقاً.');
+         if(opt.ticket)html+='<label>'+t('Ticket','التذكرة')+'<input name="ticket" required maxlength="80"></label>';
+         if(opt.follow)html+='<label>'+t('Follow-up','المتابعة')+'<input type="date" required name="follow"></label>';
          box.innerHTML=html;
          box.oninput=()=>{
            const out=box.querySelector('output');if(!out)return;
@@ -193,7 +207,7 @@ const ledger9=(()=>{
          e.preventDefault();btn.disabled=true;
          try{
            const values=Object.fromEntries(new FormData(f));
-           await send({operation:values.stage,confirmed:true,line_id:l.id,reason:values.reason||'',qty:+values.qty||0,batch:+values.batch||0,
+           await send({operation:action(values.stage),stage:values.stage,ticket:values.ticket||"",follow:values.follow||"",confirmed:true,line_id:l.id,reason:values.reason||'',qty:+values.qty||0,batch:+values.batch||0,
              expected:inv?.lots?.reduce((n,x)=>n+x.quantity,0)||0,amounts:Object.fromEntries((inv?.lots||[]).map(x=>[x.id,+values['lot'+x.id]||0])),
              booking:values.ref?{number:values.ref,po_id:p.id,lines:[{po_line_id:l.id,batch_id:+values.lot,quantity:+values.qty}]}:null});
            dialog.close()

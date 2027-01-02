@@ -7,16 +7,51 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from app import app, db, rows
 
 SECTIONS = ['summary','del','orders','gr','proof','issues','stock','notes','plans','asns','created','team','uploads','added','amended','adjustments']
-NAV = ['reports','nup','mail','search','ngh','open','inventory','imports','tasks','merge']
+NAV = ['reports','nup','mail','search','ngh','open','inventory','imports','merge']
 CARDS = ['orders','overdue','documents','shortages']
-EVENTS = ['orders','bookings','documents','inventory','problems','tasks','accounts','other','overdue','missing','low']
+EVENTS = ['orders','bookings','documents','inventory','problems','accounts','other','overdue','missing','low']
 ACTIONS = ['approve','reject','edit','export']
 
+class POStage(BaseModel):
+    model_config=ConfigDict(extra='forbid',strict=True,str_strip_whitespace=True)
+    key:str=Field(pattern=r'^[a-z0-9_]{2,48}$')
+    en:str=Field(min_length=1,max_length=48)
+    ar:str=Field(min_length=1,max_length=48)
+    color:str=Field(pattern='^#[a-fA-F0-9]{6}$')
+    scope:Literal['','300','460']=''
+    action:Literal['note','delivered','uploaded']='note'
+    active:bool=True
+    reason:bool=False
+    ticket:bool=False
+    follow:bool=False
+
+BUILTIN=[
+ ('delivered','Delivered','تم التسليم'),('dispatched','Dispatched','تم الشحن'),
+ ('booked','Booked','محجوز'),('asn','ASN created','تم إنشاء الشحنة'),
+ ('cancelled','Dispatch cancelled','إلغاء الشحن'),('cancel_line','Cancel remaining quantity','إلغاء الكمية المتبقية'),
+ ('gr_issued','GR issued','صدر الاستلام'),('uploaded','Invoice uploaded','تم رفع الفاتورة'),
+ ('mp_delivered','MP delivered','تم التسليم في المنصة'),('mrr_pending','MRR pending','بانتظار MRR'),
+ ('mrr_received','MRR received','استلام MRR'),('mrr_returned','MRR returned','إرجاع MRR'),
+ ('returned','Returned','مرتجع'),('pending','Pending','معلق'),('partial','Partial','جزئي')]
+BASE={k for k,_,_ in BUILTIN}
+STAGES=[POStage(key=k,en=en,ar=ar,scope='300' if k.startswith(('mp_','mrr_')) else '',
+ color='#b44724' if k in ('returned','mrr_returned','cancelled') else '#4248b8' if k in ('dispatched','booked','asn') else '#146553') for k,en,ar in BUILTIN]
+
 class Preferences(BaseModel):
+    stages:list[POStage]=Field(default=STAGES,max_length=100)
+
+    @field_validator('stages')
+    @classmethod
+    def check_stages(cls,v):
+        keys={s.key for s in v}
+        if len(v)!=len(keys) or not BASE<=keys or any(not k.startswith('custom_') for k in keys-BASE):
+            raise ValueError('Invalid or duplicate status')
+        return v
+
     model_config = ConfigDict(extra='forbid', strict=True)
     weekly: bool=True
     reportDay: Literal[4,6]=6
-    daily: bool=True
+    daily: bool=False
     workingDays: list[int]=[1,2,3,4,6,7]
     deadline: str=Field(default='17:00',pattern=r'^([01]\d|2[0-3]):[0-5]\d$')
     reportLanguage: Literal['auto','en','ar']='auto'
@@ -81,11 +116,14 @@ def latest(c):
     defaults=Preferences().model_dump()
     if not r:return 0,defaults
     saved=json.loads(r[1])
+    for k in ('events','hidden'):
+        if k in saved:saved[k]=[x for x in saved[k] if x!='tasks']
+    saved['daily']=False
     if saved.get('sections')==SECTIONS[:-3]:saved['sections']=SECTIONS
     return r[0],{**defaults,**saved}
 
 def settings(c=None):
-    if c is not None:return dict(latest(c)[1],weekly=False)
+    if c is not None:return dict(latest(c)[1],weekly=False,daily=False)
     with db() as con:return settings(con)
 
 def primary(user):

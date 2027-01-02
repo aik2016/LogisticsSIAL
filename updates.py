@@ -296,8 +296,8 @@ async def upload_related_document(request:Request,po_id:int,document_type:str=Fo
             if number and number['number'].startswith(('4300','4600')):fail('MRR does not apply to this PO family')
     if document_type not in allowed:fail('Choose a document type')
     with db() as c:
-        if not request.state.user['is_admin'] and 'pos_edit' not in request.state.user['permissions'].split(',') and not c.execute("SELECT 1 FROM tasks WHERE po_id=? AND assigned_to=? AND task_type='asn_booking' AND status IN ('open','in_progress','returned')",(po_id,request.state.user['username'])).fetchone():
-            fail('Document upload requires an active ASN assignment',403)
+        if not request.state.user['is_admin'] and 'pos_edit' not in request.state.user['permissions'].split(','):
+            fail('PO edit permission required',403)
     content=await file.read()
     if not content or len(content)>MAX_FILE:fail('File must be 1 byte to 15 MB')
     suffix=Path(file.filename or '').suffix.lower()
@@ -1048,53 +1048,19 @@ async def seed_apply(kind:str,request:Request,file:UploadFile=File(...),fingerpr
         relink_documents(c)
     return {'conflicts':notices,'already_imported':False,'rows':len(records),'distinct_pos':len({r['po'] for r in records}),'backup_id':backup_id}
 
-class ASNAssignmentBatch(BaseModel):
-    requested_pdf:str=''
-    po_ids:list[int]
-    assigned_to:str
-    due_date:date|None=None
-    line_quantities:dict[int,int]|None=None
-
-
-@app.post('/api/asn-assignments')
-def assign_asn_batch(v:ASNAssignmentBatch,request:Request):
-    if not request.state.user['is_admin']:fail('Admin only',403)
-    with db() as c:
-        c.execute('BEGIN IMMEDIATE')
-        return create_assignments(c,v,request)
-
-def create_assignments(c,v,request):
-    c.execute('CREATE TABLE IF NOT EXISTS assignment_lines(task_id INTEGER NOT NULL,po_line_id INTEGER NOT NULL,quantity INTEGER NOT NULL CHECK(quantity>0),PRIMARY KEY(task_id,po_line_id))')
-    ids=list(dict.fromkeys(v.po_ids))
+def regional_references(c,ids,request):
     if not ids or len(ids)>100:fail('Select 1 to 100 pending POs')
-    target=c.execute('SELECT id,username FROM users WHERE username=? AND active=1 AND role!=?',(v.assigned_to.strip(),'warehouse')).fetchone()
-    if not target:fail('Select an active user')
     used={r['number'].upper() for r in rows(c,'SELECT number FROM po_invoice_numbers')}
     used.update(r['reference_number'].upper() for r in rows(c,"SELECT COALESCE(NULLIF(reference_number,''),number) reference_number FROM invoices"))
     for source in rows(c,'SELECT invoice_reference FROM source_status UNION ALL SELECT invoice_reference FROM regional_po_rows'):
         used.update(x.upper() for x in re.findall(r'\b[MT]\d{4,}\b',source['invoice_reference'] or '',re.I))
     selected=[]
     for po_id in ids:
-        po=c.execute('SELECT id,number,region,address,archived FROM pos WHERE id=?',(po_id,)).fetchone()
-        if not po:fail(f'PO {po_id} not found',404)
-        if po['archived']:fail(f"{po['number']} is archived")
-        pending=c.execute("SELECT 1 FROM tasks WHERE po_id=? AND task_type='asn_booking' AND status IN ('open','in_progress','submitted','returned','booked','with_warehouse') LIMIT 1",(po_id,)).fetchone()
-        if pending:fail(f"{po['number']} already has an active shipment assignment",409)
-        lines=rows(c,'''SELECT l.id,l.po_id,l.item_code,l.quantity,l.cancelled_qty,l.due_date,
-          COALESCE((SELECT SUM(il.quantity) FROM invoice_lines il JOIN invoices i ON i.id=il.invoice_id
-          WHERE il.po_line_id=l.id AND i.status IN ('delivered','gr_issued','uploaded','paid')),0) delivered_qty
-          FROM po_lines l WHERE l.po_id=?''',(po_id,))
-        available=outstanding_by_line(c,lines)
-        selected_lines=[]
-        for line in lines:
-            qty=v.line_quantities.get(line['id'],0) if v.line_quantities is not None else available.get(line['id'],0)
-            if qty<0 or qty>available.get(line['id'],0):fail(f"{po['number']} line {line['id']}: quantity exceeds available balance",409)
-            if qty:selected_lines.append((line['id'],qty))
-        if not selected_lines:fail(f"{po['number']} has no selected outstanding quantity")
-        selected.append((po,lines,selected_lines))
-    selected.sort(key=lambda pair:(min(x['due_date'] for x in pair[1]),pair[0]['number']))
-    output=[]
-    for po,lines,selected_lines in selected:
+        po=c.execute("SELECT p.*,p.asn_number po_asn FROM pos p WHERE id=? AND archived=0",(po_id,)).fetchone()
+        if not po:fail('Order unavailable')
+        selected.append(po)
+    output={}
+    for po in selected:
         assigned=c.execute('SELECT number FROM po_invoice_numbers WHERE po_id=?',(po['id'],)).fetchone()
         if assigned:number=assigned['number']
         else:
@@ -1110,176 +1076,8 @@ def create_assignments(c,v,request):
                 number=f'{prefix}{n:04d}'
             c.execute('INSERT INTO po_invoice_numbers(po_id,number,assigned_by) VALUES(?,?,?)',(po['id'],number,request.state.user['id']))
             used.add(number)
-        details=f"PO {po['number']} · {po['region'] or 'Unassigned'} · Invoice {number} · {po['address'] or 'No address'}"
-        task_id=c.execute('''INSERT INTO tasks(title,assigned_to,po_id,due_date,status,details,created_by,task_type,invoice_number)
-          VALUES(?,?,?,?,'open',?,?, 'asn_booking',?)''',('Prepare shipment',target['username'],po['id'],v.due_date.isoformat() if v.due_date else None,details,request.state.user['id'],number)).lastrowid
-        c.executemany('INSERT INTO assignment_lines(task_id,po_line_id,quantity) VALUES(?,?,?)',[(task_id,line_id,qty) for line_id,qty in selected_lines])
-        if v.requested_pdf:
-            kind=v.requested_pdf
-            if kind=='auto':
-                from shipment_workflow import assignment,needs_asn
-                kind='ASN' if needs_asn(assignment(c,task_id,request.state.user)) else 'Invoice'
-            if kind not in ('ASN','Invoice'):fail('Choose ASN or Invoice')
-            c.execute('INSERT INTO booking_file(task,kind) VALUES(?,?)',(task_id,kind))
-        output.append({'po_id':po['id'],'po_number':po['number'],'invoice_number':number,'task_id':task_id})
-    c.execute('INSERT INTO audit(user_id,action,target) VALUES(?,?,?)',(request.state.user['id'],'assign_asn_batch',','.join(x['po_number'] for x in output)))
-    return {'assignments':output}
-
-
-class ASNSubmission(BaseModel):
-    asn_number:str=''
-    asn_date:date|None=None
-    asn_link:str=''
-    planned_delivery_date:date
-    remarks:str=''
-
-
-@app.post('/api/asn-assignments/{task_id}/submit')
-def submit_asn(task_id:int,v:ASNSubmission,request:Request):
-    with db() as c:
-        task=c.execute("SELECT * FROM tasks WHERE id=? AND task_type='asn_booking'",(task_id,)).fetchone()
-        if not task:fail('ASN task not found',404)
-        if task['assigned_to']!=request.state.user['username'] and not request.state.user['is_admin']:fail('This task belongs to another user',403)
-        if task['status'] not in ('open','in_progress','returned'):fail('Task cannot be submitted from this state')
-        from release_ops import require_booking_file
-        require_booking_file(c,task_id)
-        po=c.execute('SELECT kind,address,address_ar FROM pos WHERE id=?',(task['po_id'],)).fetchone()
-        requires_asn=po['kind']!='marketplace' or any(term in ((po['address'] or '')+' '+(po['address_ar'] or '')).lower() for term in ('nupco','نوبكو'))
-        if requires_asn or v.asn_number or v.asn_date or v.asn_link:
-            if not v.asn_number.strip() or not v.asn_date or not re.fullmatch(r'https?://[^\s]+',v.asn_link.strip(),re.I):
-                fail('Enter ASN ID, booking date and a valid ASN link')
-        c.execute("UPDATE tasks SET status='submitted',asn_number=?,asn_date=?,asn_link=?,planned_delivery_date=?,asn_remarks=?,submitted_at=CURRENT_TIMESTAMP WHERE id=?",
-                  (v.asn_number.strip(),v.asn_date.isoformat() if v.asn_date else '',v.asn_link.strip(),v.planned_delivery_date.isoformat(),v.remarks.strip(),task_id))
-        c.execute('INSERT INTO audit(user_id,action,target) VALUES(?,?,?)',(request.state.user['id'],'submit_asn',str(task_id)))
-    return {'ok':True,'status':'submitted'}
-
-
-class ASNReview(BaseModel):
-    action:str
-    reason:str=''
-
-
-@app.post('/api/asn-assignments/{task_id}/review')
-def review_asn(task_id:int,v:ASNReview,request:Request):
-    if not request.state.user['is_admin']:fail('Admin only',403)
-    if v.action not in ('accept','return'):fail('Choose accept or return')
-    if v.action=='return' and not v.reason.strip():fail('Enter a reason for returning the task')
-    with db() as c:
-        task=c.execute("SELECT * FROM tasks WHERE id=? AND task_type='asn_booking'",(task_id,)).fetchone()
-        if not task:fail('ASN task not found',404)
-        from system_settings import allowed
-        if not allowed(c,request.state.user,'approve' if v.action=='accept' else 'reject'):fail('Review action restricted',403)
-        if task['status']!='submitted':fail('Only submitted ASN tasks can be reviewed')
-        if v.action=='accept':
-            po=c.execute('SELECT kind FROM pos WHERE id=?',(task['po_id'],)).fetchone()
-            types={r['document_type'] for r in rows(c,'SELECT document_type FROM po_documents WHERE po_id=?',(task['po_id'],))}
-            needed={'PO','ASN','Odoo Invoice','Nupco Proforma'} if po['kind']!='marketplace' else {'PO','Odoo Invoice','Nupco Invoice'}
-            if po['kind']=='marketplace' and (task['asn_number'] or 'ASN' in types):needed.update(('ASN','Nupco Proforma'))
-            if not needed.issubset(types):fail('Missing required documents: '+', '.join(sorted(needed-types)))
-            package=c.execute("SELECT id FROM po_documents WHERE po_id=? AND filename=? AND document_type='Merged Invoice' ORDER BY id DESC LIMIT 1",(task['po_id'],task['invoice_number']+'.pdf')).fetchone()
-            if not package:fail('Merge the invoice PDF package before approval')
-            c.execute("UPDATE tasks SET status='done',reviewed_at=CURRENT_TIMESTAMP,package_id=? WHERE id=?",(package['id'],task_id))
-            c.execute('UPDATE pos SET status=?,asn_number=?,asn_date=?,asn_link=? WHERE id=?',
-                      ('asn_booked' if task['asn_number'] else 'open',task['asn_number'],task['asn_date'],task['asn_link'],task['po_id']))
-            c.execute('INSERT INTO po_status_events(po_id,status,reason,user_id) VALUES(?,?,?,?)',
-                      (task['po_id'],'asn_booked' if task['asn_number'] else 'open',task['asn_remarks'],request.state.user['id']))
-        else:
-            c.execute("UPDATE tasks SET status='returned',details=details || CHAR(10) || ? ,reviewed_at=CURRENT_TIMESTAMP WHERE id=?",
-                      ('Returned: '+v.reason.strip(),task_id))
-        c.execute('INSERT INTO audit(user_id,action,target) VALUES(?,?,?)',(request.state.user['id'],'review_asn:'+v.action,str(task_id)))
-    return {'ok':True,'status':'done' if v.action=='accept' else 'returned'}
-
-
-@app.get('/api/asn-assignments')
-def list_asn_assignments(request:Request):
-    with db() as c:
-        if request.state.user['is_admin']:
-            return rows(c,"SELECT t.*,p.number po_number,p.region,p.address FROM tasks t JOIN pos p ON p.id=t.po_id WHERE t.task_type='asn_booking' ORDER BY CASE t.status WHEN 'submitted' THEN 0 WHEN 'returned' THEN 1 ELSE 2 END,t.id DESC")
-        return rows(c,"SELECT t.*,p.number po_number,p.region,p.address FROM tasks t JOIN pos p ON p.id=t.po_id WHERE t.task_type='asn_booking' AND t.assigned_to=? ORDER BY t.id DESC",(request.state.user['username'],))
-
-
-class WarehouseAssignment(BaseModel):
-    po_ids:list[int]
-    assigned_to:str
-    due_date:date|None=None
-
-
-@app.post('/api/warehouse-assignments')
-def assign_warehouse(v:WarehouseAssignment,request:Request):
-    if not request.state.user['is_admin']:fail('Admin only',403)
-    ids=list(dict.fromkeys(v.po_ids))
-    if not ids or len(ids)>100:fail('Select 1 to 100 POs')
-    with db() as c:
-        target=c.execute("SELECT id,username FROM users WHERE username=? AND active=1 AND role='warehouse'",(v.assigned_to.strip(),)).fetchone()
-        if not target:fail('Select an active user')
-        output=[]
-        for po_id in ids:
-            po=c.execute('SELECT * FROM pos WHERE id=?',(po_id,)).fetchone()
-            if not po:fail(f'PO {po_id} not found',404)
-            if po['archived'] or po['status'] in ('delivered','gr_issued'):fail(f"{po['number']} cannot be dispatched")
-            if po['kind']!='marketplace' and po['status']!='asn_booked':fail(f"{po['number']}: ASN must be booked first")
-            if c.execute("SELECT 1 FROM tasks WHERE po_id=? AND task_type='warehouse_dispatch' AND status IN ('open','in_progress')",(po_id,)).fetchone():
-                fail(f"{po['number']} is already assigned to warehouse",409)
-            assigned=c.execute('SELECT number FROM po_invoice_numbers WHERE po_id=?',(po_id,)).fetchone()
-            source=c.execute('SELECT invoice_reference FROM regional_po_rows WHERE po_number=? ORDER BY id DESC LIMIT 1',(po['number'],)).fetchone()
-            invoice=assigned['number'] if assigned else (source['invoice_reference'] if source else '')
-            package=c.execute("SELECT package_id id FROM tasks WHERE po_id=? AND invoice_number=? AND task_type='asn_booking' AND status='done' AND package_id IS NOT NULL ORDER BY id DESC LIMIT 1",(po_id,invoice)).fetchone()
-            shipments=rows(c,"""SELECT DISTINCT i.id FROM invoices i JOIN invoice_lines il ON il.invoice_id=i.id
-                WHERE i.po_id=? AND (i.number=? OR i.reference_number=?) AND i.status='booked' LIMIT 2""",
-                (po_id,invoice,invoice))
-            if len(shipments)!=1:fail(f"{po['number']}: one booked shipment with batch quantities is required")
-            if not package:fail(f"{po['number']}: merge the invoice package before assignment")
-            if not c.execute("SELECT 1 FROM tasks WHERE po_id=? AND invoice_number=? AND task_type='asn_booking' AND status='done'",(po_id,invoice)).fetchone():
-                fail(f"{po['number']}: complete booking review before assignment")
-            details=f"PO {po['number']} · Invoice {invoice or 'Not entered'} · ASN {po['asn_number'] or 'Not required'} · {po['address'] or 'Address not entered'}"
-            task_id=c.execute('''INSERT INTO tasks(title,assigned_to,po_id,due_date,status,details,created_by,task_type,invoice_number,asn_number,asn_date,asn_link)
-              VALUES(?,?,?,?,'open',?,?,'warehouse_dispatch',?,?,?,?)''',
-              ('Prepare and dispatch',target['username'],po_id,v.due_date.isoformat() if v.due_date else None,details,request.state.user['id'],invoice,po['asn_number'],po['asn_date'],po['asn_link'])).lastrowid
-            c.execute('UPDATE tasks SET package_id=?,shipment_invoice_id=? WHERE id=?',(package['id'],shipments[0]['id'],task_id))
-            output.append({'task_id':task_id,'po_number':po['number']})
-    return {'assignments':output}
-
-
-@app.get('/api/warehouse-assignments')
-def list_warehouse_assignments(request:Request):
-    with db() as c:
-        query="SELECT t.*,p.number po_number,p.kind,p.status po_status,p.address,p.address_ar,p.region FROM tasks t JOIN pos p ON p.id=t.po_id WHERE t.task_type='warehouse_dispatch'"
-        records=rows(c,query+' ORDER BY t.id DESC') if request.state.user['is_admin'] else rows(c,query+' AND t.assigned_to=? ORDER BY t.id DESC',(request.state.user['username'],))
-        for task in records:
-            task['po_files']=rows(c,"SELECT id,filename FROM po_documents WHERE po_id=? AND document_type='PO'",(task['po_id'],))
-            task['items']=rows(c,'''SELECT l.item_code,il.quantity booked_qty,b.batch_no
-                FROM invoice_lines il JOIN invoices i ON i.id=il.invoice_id
-                JOIN po_lines l ON l.id=il.po_line_id JOIN batches b ON b.id=il.batch_id
-                WHERE i.id=? ORDER BY l.line_no''', (task['shipment_invoice_id'],))
-        return records
-
-
-class WarehouseUpdate(BaseModel):
-    status:str
-    reason:str=''
-
-
-@app.post('/api/warehouse-assignments/{task_id}/status')
-def warehouse_status(task_id:int,v:WarehouseUpdate,request:Request):
-    if v.status not in ('dispatched','dispatch_cancelled','returned'):fail('Choose Dispatched or Dispatch Cancelled')
-    if v.status in ('dispatch_cancelled','returned') and not v.reason.strip():fail('Enter a cancellation reason')
-    with db() as c:
-        task=c.execute("SELECT t.*,p.kind,p.status po_status FROM tasks t JOIN pos p ON p.id=t.po_id WHERE t.id=? AND t.task_type='warehouse_dispatch'",(task_id,)).fetchone()
-        if not task:fail('Warehouse assignment not found',404)
-        if task['assigned_to']!=request.state.user['username'] and not request.state.user['is_admin']:fail('Assignment belongs to another user',403)
-        if task['status'] not in ('open','in_progress'):fail('Assignment is already closed')
-        if task['created_by'] and c.execute("SELECT 1 FROM audit WHERE action='shipment:sent' AND target=?",(str(task_id),)).fetchone():
-            from shipment_workflow import process_warehouse_status
-            return process_warehouse_status(c,task,v,request.state.user)
-        if task['kind']!='marketplace' and task['po_status']!='asn_booked':fail('Tender PO requires booked ASN')
-        if task['po_status'] not in ('open','asn_booked'):fail('PO cannot be dispatched from its current status')
-        if v.status=='dispatched' and (not task['package_id'] or not task['shipment_invoice_id']):fail('This assignment needs a reviewed package and booked shipment')
-        if v.status=='dispatched':
-            c.execute("UPDATE invoices SET status='dispatched', dispatched_at=CURRENT_TIMESTAMP WHERE id=? AND status='booked'",(task['shipment_invoice_id'],))
-        c.execute('UPDATE pos SET status=? WHERE id=?',(v.status,task['po_id']))
-        c.execute('UPDATE tasks SET status=?,details=details || CHAR(10) || ? WHERE id=?',('done' if v.status=='dispatched' else 'cancelled',v.reason,task_id))
-        c.execute('INSERT INTO po_status_events(po_id,status,reason,user_id) VALUES(?,?,?,?)',(task['po_id'],v.status,v.reason,request.state.user['id']))
-    return {'ok':True,'status':v.status}
+        output[po['id']]=(po,number)
+    return output
 
 @app.post('/api/po-documents/bulk-preview')
 async def soft_copy_preview(files:list[UploadFile]=File(...)):
@@ -1330,20 +1128,6 @@ async def soft_copy_attach(files:list[UploadFile]=File(...),fingerprints:str=For
         for name in written:(DOCS / name).unlink(missing_ok=True)
         raise
     return {'documents_added':len(written),'duplicates_skipped':len(prepared)-len(written),'backup_id':backup_id}
-
-
-@app.post('/api/tasks/{task_id}/reassign')
-def reassign_task(task_id:int, payload:dict, request:Request):
-    if not request.state.user['is_admin']:fail('Admin only',403)
-    assignee=str(payload.get('assigned_to','')).strip()
-    with db() as c:
-        task=c.execute("SELECT task_type,status FROM tasks WHERE id=?",(task_id,)).fetchone()
-        user=c.execute("SELECT role FROM users WHERE username=? AND active=1",(assignee,)).fetchone()
-        if not task or task['status'] not in ('open','in_progress','returned','submitted'):fail('Select unfinished work')
-        if not user or (user['role']=='warehouse')!=(task['task_type']=='warehouse_dispatch'):fail('Select an active user with the appropriate role')
-        c.execute("UPDATE tasks SET assigned_to=? WHERE id=?",(assignee,task_id))
-        c.execute("INSERT INTO audit(user_id,action,target) VALUES(?,?,?)",(request.state.user['id'],'reassign_task',str(task_id)))
-    return {'ok':True}
 
 
 @app.get('/api/reports/workbook.xlsx')

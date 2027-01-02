@@ -1,16 +1,16 @@
 function bookRegion(region=''){
- const pending=(data.pos||[]).filter(p=>p.is_outstanding);
+ const pending=(data.pos||[]).filter(p=>p.is_pending);
  const regions=[...new Set(pending.map(p=>p.region).filter(Boolean))].sort();
  const orders=pending.filter(p=>p.region===region).sort(poDateOrder);
  const fields=orders.map(p=>{
    const lines=data.lines.filter(l=>l.po_id===p.id&&l.outstanding_qty>l.reserved_qty);
    const asn=!!p.asn_number||!p.number.startsWith('300')||/nupco|نوبكو/i.test([p.address,p.address_ar].join(' '));
-   return `<details class="regional-order" data-po="${p.id}"><summary>${user.is_admin?'<input type="checkbox" aria-label="Select for assignment" class="region-pick">':''}<strong>${esc(p.number)}</strong><span>${esc(p.address_ar||p.address||p.customer)}</span><small>${esc(p.due_date||'')} · ${fmt(p.unbooked_qty)} pcs</small></summary>
+   return `<details class="regional-order" data-po="${p.id}"><summary><strong>${esc(p.number)}</strong><span>${esc(p.address_ar||p.address||p.customer)}</span><small>${esc(p.due_date||'')} · ${fmt(p.unbooked_qty)} pcs</small></summary>
    ${lines.map(l=>`<section><b>${esc(l.item_code)}</b> · ${fmt(l.outstanding_qty)} remaining · ${fmt(l.reserved_qty)} booked
    ${(data.batches||[]).filter(b=>b.item_code===l.item_code&&b.free_quantity>0).map(b=>`<label class="lot-entry"><span>${esc(b.batch_no)} · ${esc(b.mfg_date||'')} → ${esc(b.expiry_date||'')}</span><small data-free-for="${b.id}">${fmt(b.free_quantity)} free</small><input aria-label="Book pieces" type="number" min="0" max="${Math.min(b.free_quantity,l.outstanding_qty-l.reserved_qty)}" placeholder="0" data-line="${l.id}" data-batch="${b.id}"></label>`).join('')||'<p>Free stock: 0</p>'}</section>`).join('')}
    <div class="form">${asn?field('asn_number','ASN ID')+field('asn_date','ASN date','date'):field('shipment_date','Shipment date','date')}</div></details>`;
  }).join('');
- shell(`<button class="secondary" onclick="go('open')">← ${tr('open')}</button><div class="region-toolbar">${select('region',tr('region'),choices([['','Choose region'],...regions.map(r=>[r,r])],region),'onchange="bookRegion(this.value)"')}<small>Any due date</small></div><form onsubmit="submitRegional(event)" oninput="regionStock(this)">${fields}${orders.length?`<button class="primary">Book selected quantities</button>${user.is_admin?`<div class="region-toolbar">${select('to',tr('assignTo'),choices([['','Select user'],...users.filter(u=>u.active&&u.role!=='warehouse').map(u=>[u.username,u.username])]))}<button type="button" class="secondary" onclick="assignRegional(this.form)">Assign selected POs</button></div>`:''}`:''}</form>`,bilingual('Book by region','الحجز حسب المنطقة'));
+ shell(`<button class="secondary" onclick="go('open')">← ${tr('open')}</button><div class="region-toolbar">${select('region',tr('region'),choices([['','Choose region'],...regions.map(r=>[r,r])],region),'onchange="bookRegion(this.value)"')}<small>Any due date</small></div><form onsubmit="submitRegional(event)" oninput="regionStock(this)">${fields}${orders.length?`<button class="primary">Book selected quantities</button>` :''}</form>`,bilingual('Book by region','الحجز حسب المنطقة'));
 }
 function regionStock(form){
  const used=new Map();
@@ -46,10 +46,4 @@ function evidencePanel(p,docs){
 async function saveRemarks(e,id){
  e.preventDefault();
  try{await api('pos/'+id+'/remarks','POST',{text:e.target.remarks.value,previous:e.target.remarks.defaultValue});await refresh()}catch(err){toast(err.message)}
-}
-
-async function assignRegional(form){
- const ids=[...form.querySelectorAll('.region-pick:checked')].map(i=>Number(i.closest('[data-po]').dataset.po));
- if(!ids.length||!form.to.value)return toast('Select orders and an assignee');
- try{await api('asn-assignments','POST',{po_ids:ids,requested_pdf:'auto',assigned_to:form.to.value});await refresh();toast('Assignments sent')}catch(err){toast(err.message)}
 }

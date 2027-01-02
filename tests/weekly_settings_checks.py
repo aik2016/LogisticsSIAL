@@ -38,7 +38,7 @@ def check_reports():
     weekly = '/api/reports/weekly'
     for client in (owner,other):
         policy=client.get('/api/auth/me').json()['policy']
-        assert not policy['weekly'] and policy['daily']
+        assert not policy['weekly'] and not policy['daily']
         assert client.get(weekly).status_code==404
         assert client.put(weekly+'/invoice',json={}).status_code==404
 

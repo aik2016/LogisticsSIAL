@@ -144,3 +144,27 @@
 .fields11 output{font-weight:600;color:#4845be}
 @media(max-width:760px){#app .welcome:before{opacity:.2}.align11{grid-template-columns:1fr 1fr}#app #ledger9 .sheet9{max-height:56vh}#app #ledger9 nav button{padding:5px 8px}#app #ledger9 .work11{padding-inline:6px}}
 }
+
+/* Shared table rhythm, with numeric columns aligned to their data. */
+#app main table :is(th,td){vertical-align:middle;font-variant-numeric:tabular-nums;border-inline-end:1px solid #8996b71c}
+#app main table th{position:sticky;top:0;z-index:1}
+#app .s-grid table :is(th,td),#app .hscroll table :is(th,td){text-align:start}
+#app .o-table table :is(th,td){padding-inline:12px;white-space:nowrap}
+#app .o-table th button{width:100%;display:block;text-align:inherit;padding:0;min-width:0}
+#app .o-table tr>:is(:first-child,:nth-child(4),:nth-child(5)){text-align:center}
+#app .o-table tr>:nth-child(n+6):nth-child(-n+9),#app #output .hscroll tr>:last-child,#app #needs .s-grid tr>:not(:first-child){text-align:end}
+#app .o-table td:nth-child(n+6):nth-child(-n+9){unicode-bidi:isolate}
+#app .o-table .loss12{color:#bd3826;font-weight:600}
+#app .o-table .gain12{color:#08775c;font-weight:600}
+#app #ledger9 .sheet9 td:first-child :is(button,bdi){color:var(--stage12,inherit)}
+#app #quantities [hidden]{display:none!important}
+.regions12,.regions12 label,.status12 div,.status12 label:has(input[type=checkbox]){display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+#app .regions12{margin-top:14px}
+#app .regions12 label{padding:6px 10px;border:1px solid #8996b750;border-radius:9px;cursor:pointer;flex-direction:row}
+#app .regions12 label:has(:checked){background:#e7ecff;color:#37348f}
+#settings5 .status12{border:1px solid #8996b750;border-radius:12px;min-width:0;padding:12px;margin:14px 0}
+#settings5 .status12 div{margin:6px 0}
+#settings5 .status12 label{flex:1 1 130px;min-width:0}
+#settings5 .status12 input[type=color]{width:45px;padding:3px}
+#settings5 .status12 input[type=checkbox],#app .regions12 input{width:16px;height:16px;min-height:0;accent-color:#494bc7}
+#settings5 .status12 [data-delete]{color:#b4352b}

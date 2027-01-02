@@ -31,12 +31,22 @@ render=function(){
 };
 async function start(host){
  if(view==='outstanding'){
-   lines=await api('outstanding');
-   const opts=(key,title)=>`<label>${e(label(key))}<select name="${key}"><option value="">${title}</option>${options([...new Set(lines.map(l=>l[key]).filter(Boolean))].sort())}</select></label>`;
-   host.innerHTML=`<form class="hpanel hbar" id="quantities">${opts('SKU',t('All items','كل الأصناف'))}${opts('Region',t('All regions','كل المناطق'))}${opts('Destination',t('All destinations','كل الوجهات'))}
-   <label>${t('Due through','مستحق حتى')}<input name="day" type="date"></label>
-   <label><input type="checkbox" name="monthly"> ${t('Monthly','شهري')}</label>
-   ${can('accounting_edit')?`<label><input type="checkbox" name="money"> ${t('Value in SAR','القيمة بالريال')}</label>`:''}${tools()}</form><div id="output"></div>`;
+   const orders=new Map(data.pos.filter(p=>p.is_pending).map(p=>[p.id,p]));
+   lines=data.lines.filter(l=>orders.has(l.po_id)&&l.outstanding_qty>0).map(l=>({
+     region:orders.get(l.po_id).region||t('Unassigned','غير محدد'),sku:l.item_code,qty:l.outstanding_qty,due:l.due_date||''
+   }));
+   const months=[...new Set(lines.map(x=>x.due.slice(0,7)).filter(Boolean))].sort();
+   const month=m=>new Date(m+'-01T12:00:00').toLocaleDateString(lang==='ar'?'ar-SA-u-ca-gregory':'en-US',{month:'long',year:'numeric'});
+   const regions=[...new Set(lines.map(x=>x.region))].sort();
+   host.innerHTML=`<form class="hpanel" id="quantities"><div class="hbar">
+    <label>${t('Due period','فترة الاستحقاق')}<select name="period">
+    <option value="soon">${t('Due within 14 days','خلال ١٤ يوماً')}</option>
+    <option value="late">${t('Overdue','متأخر')}</option>
+    ${months.map(m=>'<option value="'+m+'">'+month(m)+'</option>').join('')}
+    <option value="custom">${t('Custom range','فترة مخصصة')}</option></select></label>
+    <label hidden>${t('From','من')}<input type="date" name="start"></label><label hidden>${t('To','إلى')}<input type="date" name="end"></label>
+    ${tools()}</div><div class="regions12"><label><input type="checkbox" name="all" checked>${t('All regions','كل المناطق')}</label>
+    ${regions.map(x=>'<label><input type="checkbox" name="region" value="'+e(x)+'">'+e(x)+'</label>').join('')}</div></form><div id="output"></div>`;
    host.querySelector('form').onchange=quantities;quantities();return
  }
  if(view==='runs'){
@@ -51,36 +61,28 @@ async function start(host){
  const selected=lib.files.find(x=>x.id===focusId&&((x.kind==='Mail')===(view==='mail')));
  focusId=0;library(selected)
 }
-function quantities(){
- const form=document.querySelector('#quantities'),f=Object.fromEntries(new FormData(form)),out=document.querySelector('#output');
- const group=new Map(),detail=[];
- const unknown=t('Unassigned','غير محدد');
- for(const l of lines){
-   if(['SKU','Region','Destination'].some(k=>f[k]&&f[k]!==l[k])||f.day&&(!l.Due||l.Due>f.day))continue;
-   if(!group.has(l.SKU))group.set(l.SKU,[]);
-   group.get(l.SKU).push(l);
-   const {Price,...row}=l;
-   detail.push(f.money?{...row,Price,Value:Price==null?null:+(Price*l.Outstanding).toFixed(2)}:row)
+function quantities(event){
+ const form=root().querySelector('#quantities'),f=form.elements,period=f.period.value;
+ const boxes=[...form.querySelectorAll('[name=region]')];
+ if(event?.target===f.all)boxes.forEach(b=>b.checked=false);
+ const picked=boxes.filter(b=>b.checked).map(b=>b.value);
+ f.all.checked=!picked.length;
+ for(const x of [f.start,f.end])x.parentNode.hidden=period!=='custom';
+ const today=data.today,cutoff=new Date(Date.parse(today)+14*86400000).toISOString().slice(0,10);
+ const range=period==='custom'?[f.start.value,f.end.value]:period==='soon'?[today,cutoff]:null;
+ const grouped=new Map();
+ for(const {region,sku,qty,due} of lines){
+  if(!due||picked.length&&!picked.includes(region))continue;
+  if(range?(!range[0]||!range[1]||due<range[0]||due>range[1]):period==='late'?due>=today:due.slice(0,7)!==period)continue;
+  if(!grouped.has(region))grouped.set(region,new Map());
+  const items=grouped.get(region);items.set(sku,(items.get(sku)||0)+qty)
  }
- sheets=[];
- out.innerHTML=[...group].sort(([a],[b])=>a.localeCompare(b)).map(([sku,rows])=>{
-  const title=sku+' | '+t('OUTSTANDING QUANTITIES','الكميات المتبقية');
-  const date=d=>d?new Date(d+'T12:00:00').toLocaleDateString(lang==='ar'?'ar-EG-u-nu-latn':'en-US',{month:'short',day:'numeric',year:'numeric'}):unknown;
-  const sub=f.day?t('Due through ','مستحق حتى ')+date(f.day):t('All due dates','كل تواريخ الاستحقاق');
-  const qty=t('Outstanding Qty (pcs)','المتبقي (قطعة)');
-  const sum=rows.reduce((s,r)=>s+r.Outstanding,0);
-  const by=(name,key,fn)=>{
-   const m=new Map();for(const r of rows)m.set(key(r),(m.get(key(r))||0)+r.Outstanding);
-   return [[title],[sub],[''],[name],[fn,qty],...[...m].sort(([a],[b])=>a.localeCompare(b)).map(([x,q])=>[key===byDate&&!f.monthly?date(x):x||unknown,q]),[t('GRAND TOTAL','الإجمالي'),sum]]
-  };
-  const byDate=r=>f.monthly?r.Due.slice(0,7):r.Due;
-  const parts=[by(t('BY DUE DATE','حسب الاستحقاق'),byDate,f.monthly?t('Month','الشهر'):t('Due Date','تاريخ الاستحقاق')),by(t('BY REGION','حسب المنطقة'),r=>r.Region||'',label('Region'))];
-  parts[1][0]=[''];parts[1][1]=[''];
-  if(f.money)parts[0][2]=[rows.some(x=>x.Price==null)?t('Incomplete prices','أسعار ناقصة'):'SAR '+num(rows.reduce((s,x)=>s+Math.round(x.Price*x.Outstanding*100),0)/100)];
-  sheets.push({name:sku,total:true,headers:[4,5],tables:parts,rtl:lang==='ar'});
-  return section(title,`<p>${e(sub)} ${e(parts[0][2][0])}</p><div class="hpair">${parts.map(p=>'<div><h4>'+p[3][0]+'</h4>'+table(p[4],p.slice(5).map(r=>r.map(cell)))+'</div>').join('')}</div>`)
- }).join('')||t('No matching quantities','لا توجد كميات مطابقة');
- if(detail.length)out.innerHTML+='<details><summary>'+t('Contributing orders','الأوامر المشمولة')+'</summary>'+sheet(label('Details'),detail)+'</details>'
+ const title=f.period.selectedOptions[0].textContent+(range?' · '+range.join(' – '):'');
+ const rows=[...grouped].sort().flatMap(([r,m])=>[...m].sort().map(([sku,n])=>[r,sku,n]));
+ const heads=[t('Region','المنطقة'),t('Item','الصنف'),t('Required qty (pcs)','الكمية المطلوبة (قطعة)')];
+ sheets=rows.length?[{name:'Requirements',headers:[2],tables:[[[title],heads,...rows]],rtl:lang==='ar'}]:[];
+ form.querySelectorAll('button').forEach(b=>b.disabled=!rows.length);
+ root().querySelector('#output').innerHTML=section(title,rows.length?table(heads,rows.map(r=>r.map(cell))):t('No matching quantities','لا توجد كميات مطابقة'))
 }
 async function log(files,target,originals,cursor,reason){
  const list=[];

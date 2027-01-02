@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from app import app, db, rows
 
-PERMISSIONS = ('pos_edit','inventory_edit','invoice_edit','issue_edit','task_edit','reports_view','imports_apply','users_manage','merge_pdfs','accounting_edit','ngh_reschedule','inventory_view','pos_view')
+PERMISSIONS = ('pos_edit','inventory_edit','invoice_edit','issue_edit','reports_view','imports_apply','users_manage','merge_pdfs','accounting_edit','ngh_reschedule','inventory_view','pos_view')
 
 with db() as c:
     c.executescript('''
@@ -87,6 +87,7 @@ def capability(path,method):
     if path.startswith('/api/reports/operations'): return 'reports_view'
     if path.startswith('/api/items') or path.startswith('/api/batches'): return 'inventory_edit'
     if path.startswith('/api/pos/') and path.endswith('/invoice-stage'): return 'invoice_edit'
+    if path=='/api/pos/regional-booking':return 'invoice_edit'
     if path.startswith('/api/pos'): return 'pos_edit' if method!='GET' else 'reports_view'
     if path=='/api/invoices/next-number': return 'invoice_edit'
     if path.startswith('/api/invoices'): return 'invoice_edit' if method!='GET' else 'reports_view'
@@ -193,7 +194,7 @@ def login(v:Login,response:Response):
         c.execute('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)',(hashlib.sha256(token.encode()).hexdigest(),user['id'],int(time.time())+lifetime))
         c.execute('INSERT INTO audit(user_id,action) VALUES(?,?)',(user['id'],'login'))
     response.set_cookie('session',token,max_age=lifetime,httponly=True,samesite='strict',secure=os.getenv('COOKIE_SECURE','0')=='1')
-    return {'username':user['username'],'is_admin':bool(user['is_admin']),'role':user['role'],'permissions':list(PERMISSIONS) if user['is_admin'] else user['permissions'].split(',')}
+    return {'username':user['username'],'is_admin':bool(user['is_admin']),'role':user['role'],'permissions':list(PERMISSIONS) if user['is_admin'] else [p for p in user['permissions'].split(',') if p in PERMISSIONS]}
 
 
 @app.post('/api/auth/logout')
@@ -209,7 +210,7 @@ def logout(request:Request,response:Response):
 def me(request:Request):
     u=request.state.user
     from system_settings import client_policy
-    return {'policy':client_policy(u,request.state.preferences),'mail_ready':bool(os.getenv('TITAN_ACCOUNT') and os.getenv('TITAN_PASSWORD') and os.getenv('TITAN_SENDERS')),'id':u['id'],'username':u['username'],'is_admin':bool(u['is_admin']),'role':u['role'],'permissions':list(PERMISSIONS) if u['is_admin'] else u['permissions'].split(',')}
+    return {'policy':client_policy(u,request.state.preferences),'mail_ready':bool(os.getenv('TITAN_ACCOUNT') and os.getenv('TITAN_PASSWORD') and os.getenv('TITAN_SENDERS')),'id':u['id'],'username':u['username'],'is_admin':bool(u['is_admin']),'role':u['role'],'permissions':list(PERMISSIONS) if u['is_admin'] else [p for p in u['permissions'].split(',') if p in PERMISSIONS]}
 
 
 class UserCreate(BaseModel):

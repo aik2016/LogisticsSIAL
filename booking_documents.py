@@ -181,16 +181,13 @@ def apply_evidence(c,doc_id,po_id,kind,text,user,*,confirmed=False):
                 if issue:return finish(issue)
                 allocations.append(InvoiceLine(po_line_id=matches[0]['id'],batch_id=batch['id'],quantity=lot['quantity']))
     if not allowed(c, user, "approve"):return finish("Review with a user who can approve bookings")
-    if not user['is_admin'] and 'pos_edit' not in user['permissions'].split(',') and not c.execute("SELECT 1 FROM tasks WHERE po_id=? AND assigned_to=? AND task_type='asn_booking' AND status IN ('open','returned','in_progress')",(po_id,user['username'])).fetchone():return finish('Review shipment assignment')
+    if not user['is_admin'] and 'pos_edit' not in user['permissions'].split(','):return finish('PO edit permission required')
     if not allocations or not record['invoice']:return finish('Review missing shipment details')
     if kind=='ASN':
         try:delivery=datetime.strptime(record['delivery'],'%d-%m-%Y').date().isoformat()
         except ValueError:return finish('Review delivery date')
     if po['archived'] or po['status'] not in ('open','pending','booked','asn_booked'):return finish('Review current shipment status')
     previous=c.execute("SELECT id,status FROM invoices WHERE po_id=? AND ((asn_number<>'' AND asn_number=?) OR number=? OR reference_number=?)",(po_id,record['asn'],record['invoice'],record['invoice'])).fetchall()
-    tasks=c.execute("SELECT * FROM tasks WHERE po_id=? AND task_type='asn_booking' AND status IN ('open','in_progress','submitted','returned','booked','with_warehouse')",(po_id,)).fetchall()
-    if len(tasks)>1 or tasks and (tasks[0]['status']=='with_warehouse' or tasks[0]['invoice_number']!=record['invoice']):return finish('Review shipment assignment')
-    if not tasks and not user['is_admin'] and 'pos_edit' not in user['permissions'].split(','):return finish('Review shipment assignment')
     if previous:
         if len(previous)!=1 or previous[0]['status']!='booked':return finish('Review previous shipment')
         actual=sorted(tuple(r) for r in c.execute('SELECT po_line_id,batch_id,quantity FROM invoice_lines WHERE invoice_id=?',(previous[0]['id'],)))
@@ -203,8 +200,6 @@ def apply_evidence(c,doc_id,po_id,kind,text,user,*,confirmed=False):
             c.execute('ROLLBACK TO evidence_booking')
             return finish('Review booking · '+str(error.detail))
         finally:c.execute('RELEASE evidence_booking')
-    task_id=tasks[0]['id'] if tasks else c.execute("INSERT INTO tasks(title,assigned_to,po_id,status,created_by,task_type,invoice_number) VALUES('Prepare shipment',?,?,'open',?,'asn_booking',?)",(user['username'],po_id,user['id'],record['invoice'])).lastrowid
-    c.execute("UPDATE tasks SET status='booked',shipment_invoice_id=?,asn_number=?,asn_date=? WHERE id=?",(shipment_id,record['asn'],delivery,task_id))
     c.execute("INSERT INTO po_status_events(po_id,status,reason,user_id) VALUES(?,'booked',?,?)",(po_id,'Matched '+kind+' '+record['invoice'],user['id']))
     c.execute("UPDATE pos SET status='booked',asn_number=?,asn_date=? WHERE id=?",(record['asn'],delivery,po_id))
     return finish('Booked')

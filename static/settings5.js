@@ -51,7 +51,7 @@ async function systemPreferences(){
  const d=document.createElement('dialog');
  d.id='settings5';d.setAttribute('aria-labelledby','systemTitle5');
  const categories=[
-  ['team','users',t('Team check-in','تحديثات الفريق')],
+  ['stages','list-checks',t('PO statuses','حالات الأوامر')],
   ['asn','truck',t('ASN review','مراجعة إشعارات الشحن')],
   ['inventory','package',tr('inventory')],
   ['layout','layout-dashboard',t('Appearance','المظهر')],
@@ -59,7 +59,7 @@ async function systemPreferences(){
   ['access','shield',t('Access','الصلاحيات')],
   ['history','history',t('Change history','سجل التغييرات')]];
  const sectionNames=[t('Summary','الملخص'),t('Deliveries','التسليم'),t('POs by issue date','حسب الإصدار'),t('Goods receipts','إشعارات الاستلام'),t('Receiving documents','مستندات الاستلام'),t('Unresolved problems','المشكلات العالقة'),t('Stock shortages','نقص المخزون'),t('Management notes','ملاحظات الإدارة'),t('Next steps','الخطوات القادمة'),t('ASN updates','تحديثات الشحن'),t('New problems','المشكلات الجديدة'),t('Team updates','تحديثات الفريق'),t('Invoice uploads','رفع الفواتير'),t('POs added','الأوامر المضافة'),t('PO changes','تعديلات الأوامر'),t('Stock to verify','مخزون للتحقق')];
- const eventNames=[t('Purchase orders','أوامر الشراء'),t('Bookings','الحجوزات'),tr('documents'),tr('inventory'),t('Problems','المشكلات'),tr('tasks'),t('Accounts','الحسابات'),t('Other activity','نشاط آخر'),t('Overdue POs','الأوامر المتأخرة'),t('Missing receipts','مستندات الاستلام الناقصة'),t('Low stock','انخفاض المخزون')];
+ const eventNames=[t('Purchase orders','أوامر الشراء'),t('Bookings','الحجوزات'),tr('documents'),tr('inventory'),t('Problems','المشكلات'),t('Accounts','الحسابات'),t('Other activity','نشاط آخر'),t('Overdue POs','الأوامر المتأخرة'),t('Missing receipts','مستندات الاستلام الناقصة'),t('Low stock','انخفاض المخزون')];
  const dayNames=[t('Monday','الاثنين'),t('Tuesday','الثلاثاء'),t('Wednesday','الأربعاء'),t('Thursday','الخميس'),t('Friday','الجمعة'),t('Saturday','السبت'),t('Sunday','الأحد')];
  const actions={approve:t('Approve','اعتماد'),reject:t('Reject','رفض'),edit:t('Edit','تعديل'),export:t('Export','تصدير')};
  const labels={
@@ -75,7 +75,7 @@ async function systemPreferences(){
  const names=active.map(u=>u.username);
  const delegates=active.filter(u=>u.username!=='admin'&&u.role!=='warehouse'&&(u.is_admin||u.permissions.split(',').includes('inventory_edit'))).map(u=>u.username);
  const types={orders:tr('open'),overdue:eventNames[8],documents:eventNames[9],shortages:sectionNames[6]};
- const nav=['reports','nup','mail','search','ngh','open','inventory','imports','tasks','merge'];
+ const nav=['reports','nup','mail','search','ngh','open','inventory','imports','merge'];
  const navNames=nav.map(k=>k==='merge'?tr('mergePDF'):k==='tasks'?tr('studio'):tr(k));
  const dirty=()=>JSON.stringify(p)!==JSON.stringify(r.values);
  const icon=k=>`<i data-lucide="${k}" aria-hidden="true"></i>`;
@@ -122,10 +122,23 @@ async function systemPreferences(){
   }
   return r.history.map(h=>box(h.actor+' · '+new Date(h.stamp.replace(' ','T')+'Z').toLocaleString(lang==='ar'?'ar-SA-u-ca-gregory':'en-GB',{timeZone:'Asia/Riyadh'}),Object.entries(h.changed).map(([k,pair])=>`<div class="delta5"><strong>${esc(labels[k]||k)}</strong><del>${esc(describe(pair[0]))}</del><bdi>${esc(describe(pair[1]))}</bdi></div>`).join(''))).join('')||box(t('No changes yet','لم تُجرَ تغييرات بعد'),'',t('Saved settings will appear here.','ستظهر الإعدادات المحفوظة هنا.'))
  }
- function team(){return    box(t('Team check-in','تحديثات الفريق'),toggle('daily',t('Ask each member what they completed and what comes next.','اسأل كل عضو عما أنجزه وعن خطواته القادمة.'))+
-   (p.daily?grid(input('deadline','time'))+'<h4>'+labels.workingDays+'</h4>'+picks('workingDays',[6,7,1,2,3,4,5],[6,7,1,2,3,4,5].map(n=>dayNames[n-1])):''))
+ function stages(){
+  return '<button type="button" data-new class="primary">'+t('Add status','إضافة حالة')+'</button>'+p.stages.map((x,i)=>{
+   const custom=x.key.startsWith('custom_');
+   const select=(k,title,opts)=>'<label>'+title+'<select data-field="'+k+'">'+opts.map(([v,name])=>'<option value="'+v+'" '+(v===x[k]?'selected':'')+'>'+name+'</option>').join('')+'</select></label>';
+   const flag=(k,en,ar)=>'<label><input data-field="'+k+'" type="checkbox" '+(x[k]?'checked':'')+'>'+t(en,ar)+'</label>';
+   return `<fieldset class="status12" data-index="${i}"><legend>${custom?t('Custom','مخصصة'):esc(r.defaults.stages.find(y=>y.key===x.key).en)}</legend>
+    <div><label>English<input required maxlength="48" data-field="en" value="${esc(x.en)}"></label>
+    <label>العربية<input required dir="rtl" maxlength="48" data-field="ar" value="${esc(x.ar)}"></label>
+    <input aria-label="Color" type="color" data-field="color" value="${x.color}">
+    <button type="button" data-sort="-1" aria-label="Move up">↑</button><button type="button" data-sort="1" aria-label="Move down">↓</button></div>
+    <div>${!['pending','partial','asn'].includes(x.key)?flag('active','Active','نشط')+select('scope',t('PO prefix','البادئة'),[['',t('All','الكل')],['300','300'],['460','460']].filter(([v])=>!/^m(rr_|p_)/.test(x.key)||v==='300')):''}
+    ${custom?select('action',t('Workflow','الإجراء'),[['note',t('Status only','الحالة فقط')],['delivered',t('Deliver · quantity required','تسليم بكمية')],['uploaded',t('GR → INV-UP','رفع الفاتورة')]]):''}
+    ${['pending','partial','asn'].includes(x.key)?t('Automatic label','تسمية تلقائية'):flag('reason','Require reason','سبب')+flag('ticket','Require ticket','تذكرة')+flag('follow','Follow-up date','تاريخ المتابعة')}
+    ${custom?'<button type="button" data-delete>'+t('Delete','حذف')+'</button>':''}</div></fieldset>`
+  }).join('')
  }
- const views={team,asn,inventory,layout,alerts,access,history};
+ const views={stages,asn,inventory,layout,alerts,access,history};
  d.innerHTML=`<header><span>${icon('settings')}</span><h2 id="systemTitle5">${t('System settings','إعدادات النظام')}</h2><button data-exit aria-label="${tr('cancel')}">${icon('x')}</button></header>
  <div class="body5"><nav></nav><form id="form5"></form></div>
  <footer><button data-reset>${t('Restore defaults','استعادة الإعدادات الافتراضية')}</button><span role="status"></span><button data-save class="primary">${t('Save changes','حفظ التغييرات')}</button></footer>`;
@@ -147,6 +160,9 @@ async function systemPreferences(){
  form.onsubmit=e=>e.preventDefault();
  form.oninput=({target:x})=>{
   const a=x.dataset;
+  if(a.field){
+   p.stages[+x.closest('fieldset').dataset.index][a.field]=x.type==='checkbox'?x.checked:x.value;state();return
+  }
   if(a.key){
    if(a.key==='batchSuffix')x.value=x.value.toUpperCase();
    p[a.key]=x.type==='checkbox'?x.checked:typeof r.defaults[a.key]==='number'?Number(x.value):x.value
@@ -171,6 +187,16 @@ async function systemPreferences(){
  d.onclose=()=>d.remove();
  d.onclick=async e=>{
   const b=e.target.closest('button');if(!b||saving)return;
+  if(b.hasAttribute('data-new')){
+   p.stages.unshift({key:'custom_'+crypto.randomUUID().replaceAll('-',''),en:'',ar:'',scope:'',color:'#4347b7',active:true,reason:false,ticket:false,follow:false,action:'note'});
+   render5(true);form.querySelector('[data-field=en]').focus();return
+  }
+  if(b.closest('.status12')){
+   const i=+b.closest('fieldset').dataset.index,j=i+Number(b.dataset.sort);
+   if(b.hasAttribute('data-delete'))p.stages.splice(i,1);
+   else if(p.stages[j])[p.stages[i],p.stages[j]]=[p.stages[j],p.stages[i]];
+   return render5()
+  }
   if(b.hasAttribute('data-exit'))return exit();
   if(b.dataset.tab&&valid()){tab=b.dataset.tab;return render5(true)}
   if(b.hasAttribute('data-move')){
@@ -182,7 +208,7 @@ async function systemPreferences(){
    saving=true;save.disabled=true;form.inert=true;
    try{
     await api('admin/settings','PUT',{version:r.version,values:p});
-    d.close();await refresh();toast(t('Settings saved','تم حفظ الإعدادات'))
+    await refresh();d.close();toast(t('Settings saved','تم حفظ الإعدادات'))
    }catch(err){saving=false;form.inert=false;save.disabled=false;notice.textContent=err.message}
   }
  };

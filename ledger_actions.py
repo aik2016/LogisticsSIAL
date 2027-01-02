@@ -35,7 +35,7 @@ def act(c,v,po,inv):
         left=outstanding_by_line(c,ls)[v.line_id]
         if v.qty<1 or v.qty>left:missing('Check the remaining quantity')
         c.execute('UPDATE po_lines SET cancelled_qty=coalesce(cancelled_qty,0)+? WHERE id=?',(v.qty,v.line_id))
-        return f'Cancelled {v.qty} on line {line["line_no"]}: {reason}'
+        return iid,f'Cancelled {v.qty} on line {line["line_no"]}: {reason}'
     if not iid:missing('Choose a shipment')
     if op=='cancelled':
         transition_invoice(c,iid,Status(status='cancelled',confirmed=True))
@@ -75,4 +75,4 @@ def act(c,v,po,inv):
         c.execute('INSERT INTO receipt_note VALUES(?,?,?,?)',(iid,v.actor,f'Workbook · {total} pcs',business_today().isoformat()))
         reason=f'{total} pcs'
     else:missing('Unknown status')
-    return f'Invoice {iid} · {op} · {reason}'
+    return iid,f'Invoice {iid} · {op} · {reason}'
